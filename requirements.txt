@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+httpx
+pandas
+numpy
+scikit-learn
+matplotlib
+ipykernel
+pytest
+ruff

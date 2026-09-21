@@ -1,0 +1,7 @@
+room_id,name,capacity,x,y,w,h
+R101,Room 101,60,0,0,30,25
+R102,Room 102,60,30,0,30,25
+R103,Room 103,45,60,0,40,25
+CORR,Corridor,0,0,25,100,10
+LAB1,Lab 1,40,0,35,45,25
+HALL,Hall,100,45,35,55,25

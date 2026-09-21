@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
+    <title>Synopsis — Wi-Fi Presence Monitor</title>
+    <!-- Google Fonts: Outfit & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+    <script src="chart.umd.js"></script>
+</head>
+<body>
+    <!-- Top Bar: Flat Digital Header -->
+    <header class="topbar">
+        <div class="brand">
+            <span class="logo-badge">📡 SYNOPSIS</span>
+            <span class="brand-divider">/</span>
+            <h1>Wi-Fi Presence Monitor</h1>
+        </div>
+        <div class="topbar-center">
+            <div id="status-badge" class="status-badge live">
+                <span class="status-dot"></span>
+                <span id="status-text">LIVE</span>
+            </div>
+            <div id="time-display" class="time-display font-mono">--:--:-- UTC</div>
+        </div>
+        <div class="topbar-actions">
+            <button id="btn-reset" class="btn btn-outline-danger" title="Clear all simulated database events">Reset DB</button>
+        </div>
+    </header>
+
+    <!-- Mobile Segmented View Tabs (Visible only on <= 900px) -->
+    <div class="mobile-view-tabs" id="mobile-view-tabs">
+        <button class="mobile-tab-btn active" id="tab-btn-floorplan" data-tab="floorplan">🗺️ Campus Floor Plan</button>
+        <button class="mobile-tab-btn" id="tab-btn-details" data-tab="details">📊 Room Diagnostics &amp; Visits</button>
+    </div>
+
+    <!-- Main Workspace (Responsive CSS Grid) -->
+    <main class="main-layout" id="main-layout">
+        <!-- Left: Floor Plan Panel -->
+        <section class="floorplan-panel" id="panel-floorplan">
+            <div class="panel-header">
+                <div class="panel-title-wrap">
+                    <h2>Campus Floor Plan</h2>
+                    <span class="panel-subtitle">100 &times; 60 Coordinate Grid • Real-Time Occupancy</span>
+                </div>
+                <div class="legend">
+                    <span class="legend-label">Occupancy:</span>
+                    <span class="legend-chip low">0% Empty</span>
+                    <div class="legend-bar">
+                        <span class="legend-seg seg-0"></span>
+                        <span class="legend-seg seg-1"></span>
+                        <span class="legend-seg seg-2"></span>
+                        <span class="legend-seg seg-3"></span>
+                    </div>
+                    <span class="legend-chip high">100%+ Capacity</span>
+                </div>
+            </div>
+            <div class="svg-container">
+                <svg id="floorplan-svg" viewBox="0 0 100 60" preserveAspectRatio="xMidYMid meet">
+                    <!-- Dynamic room rectangles rendered via app.js -->
+                </svg>
+                <div id="room-tooltip" class="room-tooltip"></div>
+            </div>
+        </section>
+
+        <!-- Right: Detail Panel -->
+        <aside class="detail-panel" id="panel-details">
+            <div class="detail-header">
+                <div>
+                    <h2 id="detail-room-title">Floor Overview (All Rooms)</h2>
+                    <span id="detail-room-subtitle" class="detail-subtitle">Click a room on the floor plan to inspect telemetry</span>
+                </div>
+                <button id="btn-clear-selection" class="btn btn-sm btn-secondary" style="display:none;">View All</button>
+            </div>
+
+            <!-- Metric Cards (Flat Responsive Grid) -->
+            <div class="metrics-row">
+                <div class="metric-card card-primary">
+                    <span class="metric-label">Confirmed Present</span>
+                    <span id="metric-present" class="metric-value font-mono">0</span>
+                </div>
+                <div class="metric-card card-secondary">
+                    <span class="metric-label">Active Seen</span>
+                    <span id="metric-seen" class="metric-value font-mono">0</span>
+                </div>
+                <div class="metric-card card-muted">
+                    <span class="metric-label">Room Capacity</span>
+                    <span id="metric-capacity" class="metric-value font-mono">--</span>
+                </div>
+            </div>
+
+            <!-- Capacity Progress Block -->
+            <div class="capacity-section">
+                <div class="capacity-header">
+                    <span class="capacity-title">Capacity Utilization</span>
+                    <span id="capacity-text" class="capacity-val font-mono">0%</span>
+                </div>
+                <div class="capacity-track">
+                    <div id="capacity-fill" class="capacity-fill" style="width: 0%;"></div>
+                </div>
+            </div>
+
+            <!-- Occupancy Time Series Chart (Live Real-Time Graph) -->
+            <div class="chart-section">
+                <div class="chart-header">
+                    <div class="chart-title-box">
+                        <h3>Occupancy Over Time</h3>
+                        <div class="chart-stats font-mono">
+                            <span>Peak: <strong id="chart-stat-peak">0</strong></span>
+                            <span>•</span>
+                            <span>Live: <strong id="chart-stat-live">0</strong></span>
+                        </div>
+                    </div>
+                    <div class="chart-actions">
+                        <span id="chart-live-dot" class="live-pulse-dot" title="Live streaming"></span>
+                        <span class="chart-tag" id="chart-scope-tag">Real-Time</span>
+                    </div>
+                </div>
+                <div class="chart-wrapper">
+                    <canvas id="occupancy-chart"></canvas>
+                </div>
+            </div>
+
+            <!-- Scored Visits Section -->
+            <div class="visits-section">
+                <div class="visits-header">
+                    <div class="visits-title-box">
+                        <h3>Device Room Visits</h3>
+                        <span id="visits-count" class="badge">0 visits</span>
+                    </div>
+                    <div class="table-tools">
+                        <input type="text" id="device-search" class="search-input font-mono" placeholder="Filter MAC...">
+                        <div class="table-filter-pills">
+                            <button class="pill-btn active" data-filter="all">All</button>
+                            <button class="pill-btn" data-filter="present">Present</button>
+                            <button class="pill-btn" data-filter="filtered">Noise</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="table-container">
+                    <table class="visits-table">
+                        <thead>
+                            <tr>
+                                <th>Room</th>
+                                <th>Device ID</th>
+                                <th>Duration</th>
+                                <th>RSSI</th>
+                                <th>Confidence (4-Part)</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody id="visits-tbody">
+                            <tr><td colspan="6" class="table-empty">No device visits in current window</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </aside>
+    </main>
+
+    <!-- Bottom Control Strip (Responsive Flat Panel) -->
+    <footer class="control-strip">
+        <!-- Live / Replay Mode Toggle -->
+        <div class="control-group mode-group">
+            <label class="control-label">Stream Mode</label>
+            <div class="toggle-switch">
+                <button id="mode-live-btn" class="mode-btn active">LIVE</button>
+                <button id="mode-replay-btn" class="mode-btn">REPLAY</button>
+            </div>
+        </div>
+
+        <!-- Playback Controls -->
+        <div class="control-group playback-group" id="replay-playback-controls">
+            <label class="control-label">Playback</label>
+            <div class="playback-buttons">
+                <button id="btn-play-pause" class="btn btn-icon" title="Play / Pause Replay">▶</button>
+                <select id="select-speed" class="select-control font-mono" title="Replay Speed">
+                    <option value="1">1x</option>
+                    <option value="5">5x</option>
+                    <option value="10">10x</option>
+                    <option value="30">30x</option>
+                    <option value="60" selected>60x</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- Timeline Scrubber -->
+        <div class="control-group scrubber-group">
+            <div class="scrubber-header">
+                <label class="control-label">Timeline Scrubber</label>
+                <span id="scrubber-time-val" class="font-mono">--:--:-- UTC</span>
+            </div>
+            <input id="scrubber-slider" type="range" min="0" max="100" value="0" class="slider scrubber">
+        </div>
+
+        <!-- Confidence Threshold Slider -->
+        <div class="control-group slider-control-group">
+            <div class="slider-header">
+                <label class="control-label">Confidence Gate</label>
+                <span id="threshold-val" class="slider-val font-mono">0.60</span>
+            </div>
+            <input id="threshold-slider" type="range" min="0.30" max="0.90" step="0.05" value="0.60" class="slider">
+        </div>
+
+        <!-- Minimum Duration Slider -->
+        <div class="control-group slider-control-group">
+            <div class="slider-header">
+                <label class="control-label">Min Duration</label>
+                <span id="min-duration-val" class="slider-val font-mono">5 min</span>
+            </div>
+            <input id="min-duration-slider" type="range" min="0" max="15" step="1" value="5" class="slider">
+        </div>
+    </footer>
+
+    <!-- Device Details Modal Drawer -->
+    <div id="device-modal" class="modal-backdrop" style="display:none;">
+        <div class="modal-card">
+            <div class="modal-header">
+                <div>
+                    <h3 id="modal-device-id" class="font-mono">Device Diagnostics</h3>
+                    <span id="modal-device-room" class="modal-subtitle">Room Location</span>
+                </div>
+                <button id="modal-close-btn" class="btn btn-sm btn-secondary">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="modal-grid">
+                    <div class="modal-stat">
+                        <span class="modal-stat-label">Classification</span>
+                        <span id="modal-stat-status" class="tag-present font-mono">CONFIRMED</span>
+                    </div>
+                    <div class="modal-stat">
+                        <span class="modal-stat-label">Composite Confidence</span>
+                        <span id="modal-stat-conf" class="modal-stat-val font-mono">0.00</span>
+                    </div>
+                    <div class="modal-stat">
+                        <span class="modal-stat-label">Active Duration</span>
+                        <span id="modal-stat-duration" class="modal-stat-val font-mono">0 min</span>
+                    </div>
+                    <div class="modal-stat">
+                        <span class="modal-stat-label">Mean Signal (RSSI)</span>
+                        <span id="modal-stat-rssi" class="modal-stat-val font-mono">-50 dB</span>
+                    </div>
+                </div>
+
+                <div class="score-breakdown-box">
+                    <h4>4-Component Confidence Formula Breakdown</h4>
+                    <div class="score-breakdown-list">
+                        <div class="score-item">
+                            <div class="score-item-head">
+                                <span>Duration Score (Weight: 40%)</span>
+                                <strong id="modal-score-dur" class="font-mono">0.00</strong>
+                            </div>
+                            <div class="score-bar-bg"><div id="modal-bar-dur" class="score-bar-fill seg-dur"></div></div>
+                        </div>
+                        <div class="score-item">
+                            <div class="score-item-head">
+                                <span>AP Consistency (Weight: 25%)</span>
+                                <strong id="modal-score-ap" class="font-mono">0.00</strong>
+                            </div>
+                            <div class="score-bar-bg"><div id="modal-bar-ap" class="score-bar-fill seg-ap"></div></div>
+                        </div>
+                        <div class="score-item">
+                            <div class="score-item-head">
+                                <span>RSSI Stability (Weight: 20%)</span>
+                                <strong id="modal-score-rssi" class="font-mono">0.00</strong>
+                            </div>
+                            <div class="score-bar-bg"><div id="modal-bar-rssi" class="score-bar-fill seg-rssi"></div></div>
+                        </div>
+                        <div class="score-item">
+                            <div class="score-item-head">
+                                <span>DBSCAN Cleanliness (Weight: 15%)</span>
+                                <strong id="modal-score-cln" class="font-mono">0.00</strong>
+                            </div>
+                            <div class="score-bar-bg"><div id="modal-bar-cln" class="score-bar-fill seg-cln"></div></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- App Logic -->
+    <script src="app.js"></script>
+</body>
+</html>
