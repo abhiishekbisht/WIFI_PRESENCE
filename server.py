@@ -13,13 +13,17 @@ from presence.occupancy import get_latest_event_timestamp, snapshot, timeseries
 
 from contextlib import asynccontextmanager
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize database tables on server startup."""
     db.init_db()
     yield
 
-app = FastAPI(title="Wi-Fi Presence Monitoring Server", version="1.0.0", lifespan=lifespan)
+
+app = FastAPI(
+    title="Wi-Fi Presence Monitoring Server", version="1.0.0", lifespan=lifespan
+)
 
 # Enable CORS for dashboard clients
 app.add_middleware(
@@ -50,9 +54,15 @@ def get_rooms() -> List[Dict[str, Any]]:
 
 @app.get("/snapshot")
 def get_snapshot(
-    at: Optional[int] = Query(None, description="Epoch timestamp. Defaults to latest event in DB (Now)."),
-    threshold: float = Query(config.CONF_THRESHOLD, description="Presence confidence threshold."),
-    min_minutes: float = Query(config.MIN_PRESENT_SEC / 60.0, description="Minimum duration in minutes."),
+    at: Optional[int] = Query(
+        None, description="Epoch timestamp. Defaults to latest event in DB (Now)."
+    ),
+    threshold: float = Query(
+        config.CONF_THRESHOLD, description="Presence confidence threshold."
+    ),
+    min_minutes: float = Query(
+        config.MIN_PRESENT_SEC / 60.0, description="Minimum duration in minutes."
+    ),
 ) -> Dict[str, Any]:
     """Compute instantaneous room occupancy metrics across all campus spaces."""
     min_seconds = int(min_minutes * 60)
@@ -61,7 +71,9 @@ def get_snapshot(
         threshold=threshold,
         min_seconds=min_seconds,
     )
-    visits_list = scored_visits.to_dict(orient="records") if not scored_visits.empty else []
+    visits_list = (
+        scored_visits.to_dict(orient="records") if not scored_visits.empty else []
+    )
     return {
         "as_of_ts": effective_ts,
         "rooms": room_counts,
@@ -72,9 +84,15 @@ def get_snapshot(
 @app.get("/rooms/{room_id}")
 def get_room_details(
     room_id: str,
-    at: Optional[int] = Query(None, description="Epoch timestamp. Defaults to latest event in DB (Now)."),
-    threshold: float = Query(config.CONF_THRESHOLD, description="Presence confidence threshold."),
-    min_minutes: float = Query(config.MIN_PRESENT_SEC / 60.0, description="Minimum duration in minutes."),
+    at: Optional[int] = Query(
+        None, description="Epoch timestamp. Defaults to latest event in DB (Now)."
+    ),
+    threshold: float = Query(
+        config.CONF_THRESHOLD, description="Presence confidence threshold."
+    ),
+    min_minutes: float = Query(
+        config.MIN_PRESENT_SEC / 60.0, description="Minimum duration in minutes."
+    ),
 ) -> Dict[str, Any]:
     """Retrieve detailed scored visits and component scores for a specific room or ALL rooms."""
     min_seconds = int(min_minutes * 60)
@@ -101,10 +119,16 @@ def get_room_details(
 
 @app.get("/timeseries")
 def get_timeseries(
-    room_id: Optional[str] = Query(None, description="Specific room ID, or None for aggregate total."),
+    room_id: Optional[str] = Query(
+        None, description="Specific room ID, or None for aggregate total."
+    ),
     step: int = Query(300, description="Step interval in seconds (default: 300s)."),
-    threshold: float = Query(config.CONF_THRESHOLD, description="Presence confidence threshold."),
-    min_minutes: float = Query(config.MIN_PRESENT_SEC / 60.0, description="Minimum duration in minutes."),
+    threshold: float = Query(
+        config.CONF_THRESHOLD, description="Presence confidence threshold."
+    ),
+    min_minutes: float = Query(
+        config.MIN_PRESENT_SEC / 60.0, description="Minimum duration in minutes."
+    ),
     start_ts: Optional[int] = Query(None, description="Start timestamp."),
     end_ts: Optional[int] = Query(None, description="End timestamp."),
 ) -> Dict[str, Any]:
@@ -133,7 +157,11 @@ async def websocket_live_stream(websocket: WebSocket) -> None:
         while True:
             latest_ts = get_latest_event_timestamp()
             room_counts, scored_visits, effective_ts = snapshot(as_of_ts=latest_ts)
-            visits_list = scored_visits.to_dict(orient="records") if not scored_visits.empty else []
+            visits_list = (
+                scored_visits.to_dict(orient="records")
+                if not scored_visits.empty
+                else []
+            )
             payload = {
                 "as_of_ts": effective_ts,
                 "rooms": room_counts,
@@ -145,6 +173,16 @@ async def websocket_live_stream(websocket: WebSocket) -> None:
         pass
     except Exception:
         pass
+
+
+@app.post("/simulate")
+def post_simulate() -> Dict[str, Any]:
+    """Populate database with synthetic teaching day events."""
+    from presence.simulator import WiFiDaySimulator
+
+    simulator = WiFiDaySimulator(seed=42)
+    summary = simulator.run()
+    return {"status": "ok", "summary": summary}
 
 
 @app.post("/reset")
@@ -161,5 +199,8 @@ if static_path.exists():
 
 
 if __name__ == "__main__":
+    import os
     import uvicorn
-    uvicorn.run("server:app", host="0.0.0.0", port=8000, reload=True)
+
+    port = int(os.environ.get("PORT", "8000"))
+    uvicorn.run("server:app", host="0.0.0.0", port=port, reload=True)

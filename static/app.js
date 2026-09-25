@@ -775,6 +775,26 @@ function initControls() {
     // Clear Selection
     document.getElementById("btn-clear-selection").addEventListener("click", () => selectRoom(null));
 
+    // Simulate Data & Auto-Refresh
+    const btnSimulate = document.getElementById("btn-simulate");
+    if (btnSimulate) {
+        btnSimulate.addEventListener("click", async () => {
+            const originalText = btnSimulate.textContent;
+            btnSimulate.disabled = true;
+            btnSimulate.textContent = "Simulating...";
+            try {
+                const res = await fetch("/simulate", { method: "POST" });
+                if (!res.ok) throw new Error("Simulation request failed");
+                window.location.reload();
+            } catch (e) {
+                console.error("Simulation error:", e);
+                alert("Simulation failed: " + e.message);
+                btnSimulate.disabled = false;
+                btnSimulate.textContent = originalText;
+            }
+        });
+    }
+
     // Reset Database & Auto-Refresh Page
     document.getElementById("btn-reset").addEventListener("click", async () => {
         if (confirm("Reset simulated database events and ground truth?")) {

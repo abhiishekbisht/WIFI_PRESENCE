@@ -30,19 +30,71 @@ def test_reset_endpoint():
     assert response.json()["status"] == "ok"
 
 
+def test_simulate_endpoint():
+    """Verify POST /simulate populates database with synthetic events."""
+    response = client.post("/simulate")
+    assert response.status_code == 200
+    res = response.json()
+    assert res["status"] == "ok"
+    assert "summary" in res
+    assert res["summary"]["total_events"] > 0
+
+
 def test_events_ingestion_and_snapshot():
     """Verify event ingestion via POST /events and subsequent snapshot calculation."""
     client.post("/reset")
 
     # Ingest a batch of events
     events_payload = [
-        {"ts": 1000, "mac": "02:00:00:00:00:01", "ap_id": "AP_R101", "event_type": "connect", "rssi": -52},
-        {"ts": 1060, "mac": "02:00:00:00:00:01", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -50},
-        {"ts": 1120, "mac": "02:00:00:00:00:01", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -51},
-        {"ts": 1180, "mac": "02:00:00:00:00:01", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -53},
-        {"ts": 1240, "mac": "02:00:00:00:00:01", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -52},
-        {"ts": 1300, "mac": "02:00:00:00:00:01", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -50},
-        {"ts": 1360, "mac": "02:00:00:00:00:01", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -52},
+        {
+            "ts": 1000,
+            "mac": "02:00:00:00:00:01",
+            "ap_id": "AP_R101",
+            "event_type": "connect",
+            "rssi": -52,
+        },
+        {
+            "ts": 1060,
+            "mac": "02:00:00:00:00:01",
+            "ap_id": "AP_R101",
+            "event_type": "heartbeat",
+            "rssi": -50,
+        },
+        {
+            "ts": 1120,
+            "mac": "02:00:00:00:00:01",
+            "ap_id": "AP_R101",
+            "event_type": "heartbeat",
+            "rssi": -51,
+        },
+        {
+            "ts": 1180,
+            "mac": "02:00:00:00:00:01",
+            "ap_id": "AP_R101",
+            "event_type": "heartbeat",
+            "rssi": -53,
+        },
+        {
+            "ts": 1240,
+            "mac": "02:00:00:00:00:01",
+            "ap_id": "AP_R101",
+            "event_type": "heartbeat",
+            "rssi": -52,
+        },
+        {
+            "ts": 1300,
+            "mac": "02:00:00:00:00:01",
+            "ap_id": "AP_R101",
+            "event_type": "heartbeat",
+            "rssi": -50,
+        },
+        {
+            "ts": 1360,
+            "mac": "02:00:00:00:00:01",
+            "ap_id": "AP_R101",
+            "event_type": "heartbeat",
+            "rssi": -52,
+        },
     ]
 
     post_resp = client.post("/events", json=events_payload)
