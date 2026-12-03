@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
+    <title>Synopsis — Campus Flow 3D</title>
+    <!-- Google Fonts: Outfit & JetBrains Mono (matches 2D Monitor) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/style.css?v=4">
+    <link rel="stylesheet" href="/movement.css?v=2">
+    <script src="/three.min.js"></script>
+</head>
+<body class="movement-body">
+    <header class="topbar">
+        <div class="brand">
+            <span class="logo-badge">📡 SYNOPSIS</span>
+            <span class="brand-divider">/</span>
+            <h1>Campus Flow 3D</h1>
+        </div>
+        <div class="topbar-center">
+            <div id="conn-badge" class="status-badge live">
+                <span class="status-dot"></span>
+                <span id="conn-text">LIVE WS</span>
+            </div>
+            <div id="movement-clock" class="time-display font-mono">--:--:--</div>
+        </div>
+        <div class="topbar-actions">
+            <label class="toggle-chip" title="Toggle offline simulation replay">
+                <input type="checkbox" id="toggle-sim-mode" checked>
+                <span>Offline Sim</span>
+            </label>
+            <label class="toggle-chip" title="Color avatars by FSM state">
+                <input type="checkbox" id="toggle-state-color" checked>
+                <span>State Colors</span>
+            </label>
+            <button id="btn-live-sim-3d" class="btn btn-primary" title="Start/stop shared real-time backend stream">Live Sim</button>
+            <button id="btn-full-day-3d" class="btn btn-secondary" title="Load full 7-hour teaching day for scrubber replay">Full Day</button>
+            <button id="btn-reset-3d" class="btn btn-outline-danger" title="Clear database events">Reset DB</button>
+            <a href="/" class="btn btn-secondary" style="text-decoration:none;">&larr; 2D Monitor</a>
+        </div>
+    </header>
+
+    <main class="movement-layout">
+        <section class="viewport-section">
+            <div class="camera-toolbar">
+                <div id="camera-presets" class="camera-presets"></div>
+                <div class="camera-actions">
+                    <button id="btn-follow-student" class="cam-btn cam-btn-accent">Follow Student</button>
+                    <button id="btn-class-change" class="cam-btn cam-btn-warn">Class Change</button>
+                </div>
+            </div>
+
+            <div class="ap-explain-banner">
+                <span class="ap-banner-badge">AP HANDOFF LOGIC</span>
+                <span class="ap-banner-text">
+                    Seated in class = associated to room AP (<code class="font-mono">AP_R101</code>) &rarr;
+                    Walking out = roams to <code class="font-mono">AP_CORR</code> (Amber) &rarr;
+                    Enters next room = <code class="font-mono">AP_R102</code> &rarr;
+                    DBSCAN filters brief walk-bys (<code class="font-mono">Red</code>)
+                </span>
+            </div>
+
+            <div id="viewport-3d" class="viewport-3d">
+                <canvas id="campus-canvas"></canvas>
+                <div id="room-tooltip-3d" class="room-tooltip"></div>
+            </div>
+
+            <div id="zone-hud-grid" class="zone-hud-grid"></div>
+
+            <!-- Detailed Device Visits & Filtered/Present Table (synced with 2D Monitor) -->
+            <div class="visits-section visits-section-3d">
+                <div class="visits-header">
+                    <div class="visits-title-box">
+                        <h3>Device Room Visits <span id="visits-scope-3d" class="visits-scope-tag">(All Rooms)</span></h3>
+                        <span id="visits-count-3d" class="badge">0 visits</span>
+                        <button id="btn-clear-room-3d" class="btn btn-sm btn-secondary" style="display:none;">All Rooms</button>
+                    </div>
+                    <div class="table-tools">
+                        <input type="text" id="device-search-3d" class="search-input font-mono" placeholder="Filter MAC...">
+                        <div class="table-filter-pills">
+                            <button class="pill-btn active" data-filter="all">All</button>
+                            <button class="pill-btn" data-filter="present">Present</button>
+                            <button class="pill-btn" data-filter="filtered">Noise</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="table-container table-container-3d">
+                    <table class="visits-table">
+                        <thead>
+                            <tr>
+                                <th>Room</th>
+                                <th>Device ID</th>
+                                <th>Duration</th>
+                                <th>RSSI</th>
+                                <th>Confidence (4-Part)</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody id="visits-tbody-3d">
+                            <tr><td colspan="6" class="table-empty">Waiting for device telemetry...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <aside class="movement-sidebar">
+            <!-- Live Presence & Filtered Dictionary Card -->
+            <div class="side-card">
+                <div class="side-card-head">
+                    <h3>Presence Dictionary</h3>
+                    <span class="badge font-mono" id="total-seen-badge">0 seen</span>
+                </div>
+                <div class="dict-summary-row">
+                    <div class="dict-stat dict-present">
+                        <span class="dict-stat-label">Present</span>
+                        <span id="sum-present" class="dict-stat-val font-mono">0</span>
+                    </div>
+                    <div class="dict-stat dict-filtered">
+                        <span class="dict-stat-label">Filtered</span>
+                        <span id="sum-filtered" class="dict-stat-val font-mono">0</span>
+                    </div>
+                    <div class="dict-stat dict-transit">
+                        <span class="dict-stat-label">Moving</span>
+                        <span id="sum-transit" class="dict-stat-val font-mono">0</span>
+                    </div>
+                </div>
+                <div class="dict-list">
+                    <div class="dict-item">
+                        <span class="dict-key"><i class="leg-dot st-staying"></i><strong>Confirmed Present</strong></span>
+                        <span class="dict-desc">Seated &ge; 5 min &amp; confidence &ge; 0.60. Green seat &amp; avatar.</span>
+                    </div>
+                    <div class="dict-item">
+                        <span class="dict-key"><i class="leg-dot st-noise"></i><strong>Filtered (Noise)</strong></span>
+                        <span class="dict-desc">Brief walk-bys or weak/unstable RSSI rejected by DBSCAN.</span>
+                    </div>
+                    <div class="dict-item">
+                        <span class="dict-key"><i class="leg-dot st-moving"></i><strong>Moving (AP Handoff)</strong></span>
+                        <span class="dict-desc">Roamed from Room AP to <code class="font-mono">AP_CORR</code> in corridor.</span>
+                    </div>
+                    <div class="dict-item">
+                        <span class="dict-key"><i class="leg-dot st-entering"></i><strong>Entering / Empty Seat</strong></span>
+                        <span class="dict-desc">Blue = walking to seat; Light grey = unoccupied desk.</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="side-card">
+                <div class="side-card-head">
+                    <h3>Last-Hour Replay</h3>
+                    <span id="history-time-val" class="font-mono side-time">--:--:--</span>
+                </div>
+                <input id="history-scrubber" type="range" min="0" max="100" value="100" class="slider" disabled>
+                <div class="scrubber-foot">
+                    <span class="scrubber-hint">Scrub historical AP snapshots</span>
+                    <button id="btn-resume-live" class="btn btn-sm btn-primary" style="display:none;">Resume Live</button>
+                </div>
+            </div>
+
+            <div class="side-card feed-card">
+                <div class="side-card-head">
+                    <h3>Live AP Handoff Feed</h3>
+                    <span class="badge">Last 10</span>
+                </div>
+                <div id="event-feed" class="event-feed">
+                    <div class="feed-empty">Waiting for AP transitions...</div>
+                </div>
+            </div>
+        </aside>
+    </main>
+
+    <!-- Device Details Modal Drawer (shared diagnostics breakdown) -->
+    <div id="device-modal-3d" class="modal-backdrop" style="display:none;">
+        <div class="modal-card">
+            <div class="modal-header">
+                <div>
+                    <h3 id="modal3d-device-id" class="font-mono">Device Diagnostics</h3>
+                    <span id="modal3d-device-room" class="modal-subtitle">Room Location</span>
+                </div>
+                <button id="modal3d-close-btn" class="btn btn-sm btn-secondary">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="modal-grid">
+                    <div class="modal-stat">
+                        <span class="modal-stat-label">Classification</span>
+                        <span id="modal3d-stat-status" class="tag-present font-mono">CONFIRMED</span>
+                    </div>
+                    <div class="modal-stat">
+                        <span class="modal-stat-label">Composite Confidence</span>
+                        <span id="modal3d-stat-conf" class="modal-stat-val font-mono">0.00</span>
+                    </div>
+                    <div class="modal-stat">
+                        <span class="modal-stat-label">Active Duration</span>
+                        <span id="modal3d-stat-duration" class="modal-stat-val font-mono">0 min</span>
+                    </div>
+                    <div class="modal-stat">
+                        <span class="modal-stat-label">Mean Signal (RSSI)</span>
+                        <span id="modal3d-stat-rssi" class="modal-stat-val font-mono">-50 dB</span>
+                    </div>
+                </div>
+                <div class="score-breakdown-box">
+                    <h4>4-Component Confidence Formula Breakdown</h4>
+                    <div class="score-breakdown-list">
+                        <div class="score-item">
+                            <div class="score-item-head">
+                                <span>Duration Score (Weight: 40%)</span>
+                                <strong id="modal3d-score-dur" class="font-mono">0.00</strong>
+                            </div>
+                            <div class="score-bar-bg"><div id="modal3d-bar-dur" class="score-bar-fill seg-dur"></div></div>
+                        </div>
+                        <div class="score-item">
+                            <div class="score-item-head">
+                                <span>AP Consistency (Weight: 25%)</span>
+                                <strong id="modal3d-score-ap" class="font-mono">0.00</strong>
+                            </div>
+                            <div class="score-bar-bg"><div id="modal3d-bar-ap" class="score-bar-fill seg-ap"></div></div>
+                        </div>
+                        <div class="score-item">
+                            <div class="score-item-head">
+                                <span>RSSI Stability (Weight: 20%)</span>
+                                <strong id="modal3d-score-rssi" class="font-mono">0.00</strong>
+                            </div>
+                            <div class="score-bar-bg"><div id="modal3d-bar-rssi" class="score-bar-fill seg-rssi"></div></div>
+                        </div>
+                        <div class="score-item">
+                            <div class="score-item-head">
+                                <span>DBSCAN Cleanliness (Weight: 15%)</span>
+                                <strong id="modal3d-score-cln" class="font-mono">0.00</strong>
+                            </div>
+                            <div class="score-bar-bg"><div id="modal3d-bar-cln" class="score-bar-fill seg-cln"></div></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script type="module" src="/movement/main.js?v=4"></script>
+</body>
+</html>

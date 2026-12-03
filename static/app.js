@@ -25,6 +25,9 @@ const state = {
     playInterval: null,
     debounceTimer: null,
     lastTimeseriesFetch: 0,
+    simRunning: false,
+    lastLiveTs: null,
+    roomHistory: {}, // { ALL: [{ts, present, seen}], R101: [...], ... }
 };
 
 // Room mapping for fast name lookup
@@ -40,14 +43,26 @@ const roomNameMap = {
 // =============================================================================
 // Initialization & Lifecycle
 // =============================================================================
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
     initChart();
     initControls();
     initMobileTabs();
-    loadRooms().then(() => {
-        initWebSocket();
-        fetchTimeseries();
-    });
+    await loadRooms();
+    try {
+        const stResp = await fetch("/simulate/status");
+        if (stResp.ok) {
+            const st = await stResp.json();
+            if (st && st.running) {
+                syncLiveSimButton(true);
+            }
+        }
+    } catch (_) {
+        // ignore status check error
+    }
+    if (!state.simRunning) {
+        await fetchTimeseries();
+    }
+    initWebSocket();
 });
 
 async function loadRooms() {
@@ -66,10 +81,15 @@ async function loadRooms() {
 // =============================================================================
 function initWebSocket() {
     if (state.ws) {
+        state.ws.onclose = null;
         state.ws.close();
     }
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    state.ws = new WebSocket(`${protocol}//${window.location.host}/ws/live`);
+    const params = new URLSearchParams({
+        threshold: state.threshold,
+        min_minutes: state.minMinutes,
+    });
+    state.ws = new WebSocket(`${protocol}//${window.location.host}/ws/live?${params}`);
 
     state.ws.onopen = () => {
         if (state.mode === "live") updateStatusBadge("live", "LIVE");
@@ -119,20 +139,96 @@ async function fetchSnapshot(asOfTs = null) {
     }
 }
 
+function syncLiveSimButton(isRunning) {
+    state.simRunning = Boolean(isRunning);
+    const btn = document.getElementById("btn-simulate-live");
+    if (!btn) return;
+    btn.textContent = state.simRunning ? "Stop Sim" : "Live Sim";
+    btn.classList.toggle("btn-outline-danger", state.simRunning);
+    btn.classList.toggle("btn-primary", !state.simRunning);
+}
+
+function recordRoomHistory(data) {
+    if (!data || !data.as_of_ts || !data.rooms) return;
+    const ts = data.as_of_ts;
+    if (!state.roomHistory.ALL) state.roomHistory.ALL = [];
+    const totalPres = data.rooms.reduce((acc, r) => acc + r.present, 0);
+    const totalSeen = data.rooms.reduce((acc, r) => acc + r.seen, 0);
+
+    const pushPoint = (key, present, seen) => {
+        if (!state.roomHistory[key]) state.roomHistory[key] = [];
+        const arr = state.roomHistory[key];
+        if (arr.length > 0 && arr[arr.length - 1].ts === ts) {
+            arr[arr.length - 1] = { ts, present, seen };
+        } else {
+            arr.push({ ts, present, seen });
+            if (arr.length > 120) arr.shift();
+        }
+    };
+
+    pushPoint("ALL", totalPres, totalSeen);
+    data.rooms.forEach((r) => pushPoint(r.room_id, r.present, r.seen));
+}
+
 function handleSnapshotUpdate(data) {
     state.snapshotData = data;
     state.currentTime = data.as_of_ts;
     state.currentVisits = data.visits || [];
 
+    if ("sim_running" in data) {
+        const wasRunning = state.simRunning;
+        syncLiveSimButton(data.sim_running);
+        if (data.sim_running && !wasRunning && state.mode === "live") {
+            state.minTime = null;
+            state.maxTime = null;
+            state.lastLiveTs = null;
+            state.roomHistory = {};
+            if (state.chart) {
+                state.chart.data.labels = [];
+                state.chart.data.datasets[0].data = [];
+                state.chart.data.datasets[1].data = [];
+                state.chart.data.datasets[2].data = [];
+                state.chart.update("none");
+            }
+        }
+    }
+
+    if (data.as_of_ts === null || data.as_of_ts === undefined) {
+        state.lastLiveTs = null;
+        document.getElementById("time-display").textContent = "--:--:--";
+        document.getElementById("scrubber-time-val").textContent = "--:--:--";
+        updateFloorPlanOccupancy(data.rooms);
+        renderDensityOverlay([], data.rooms);
+        updateDetailPanel();
+        return;
+    }
+
+    if (state.mode === "live" && state.lastLiveTs !== null && data.as_of_ts < state.lastLiveTs) {
+        return;
+    }
+    if (state.mode === "live") {
+        state.lastLiveTs = data.as_of_ts;
+    }
+
     updateTimeDisplays(data.as_of_ts);
     updateFloorPlanOccupancy(data.rooms);
+    renderDensityOverlay(state.currentVisits, data.rooms);
     updateDetailPanel();
-    updateLiveChartPoint(data);
+
+    if (state.mode === "live") {
+        recordRoomHistory(data);
+        updateLiveChartPoint(data);
+    } else if (data.rooms) {
+        const curPres = state.selectedRoomId
+            ? (data.rooms.find(r => r.room_id === state.selectedRoomId)?.present || 0)
+            : data.rooms.reduce((acc, r) => acc + r.present, 0);
+        document.getElementById("chart-stat-live").textContent = curPres;
+    }
 }
 
 async function fetchTimeseries() {
     const params = new URLSearchParams({
-        step: 60,
+        step: state.simRunning ? 15 : 300,
         threshold: state.threshold,
         min_minutes: state.minMinutes,
     });
@@ -220,6 +316,82 @@ function renderFloorPlan() {
         g.appendChild(textSub);
         svg.appendChild(g);
     });
+
+    const dotsLayer = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    dotsLayer.setAttribute("id", "density-dots-layer");
+    dotsLayer.setAttribute("pointer-events", "none");
+    svg.appendChild(dotsLayer);
+}
+
+function hashStringUnit(str, seed) {
+    let h = seed || 2166136261;
+    for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return ((h >>> 0) % 1000) / 1000;
+}
+
+function renderDensityOverlay(visits, rooms) {
+    const layer = document.getElementById("density-dots-layer");
+    if (layer) {
+        layer.innerHTML = "";
+        const roomMap = {};
+        (state.roomsData || rooms || []).forEach((r) => { roomMap[r.room_id] = r; });
+
+        (visits || []).forEach((v) => {
+            const rm = roomMap[v.room_id];
+            if (!rm) return;
+            const u1 = hashStringUnit(v.device_id || "", 17);
+            const u2 = hashStringUnit(v.device_id || "", 53);
+            const padX = Math.min(2.5, rm.w * 0.12);
+            const padY = Math.min(2.5, rm.h * 0.18);
+
+            const spread = v.present ? 0.68 : 0.92;
+            const cx = rm.x + rm.w / 2 + (u1 - 0.5) * (rm.w - padX * 2) * spread;
+            const cy = rm.y + rm.h / 2 + (u2 - 0.5) * (rm.h - padY * 2) * spread;
+
+            const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+            dot.setAttribute("cx", cx.toFixed(2));
+            dot.setAttribute("cy", cy.toFixed(2));
+            dot.setAttribute("r", v.present ? "0.62" : v.active ? "0.52" : "0.45");
+            dot.setAttribute("class", v.present ? "density-dot-core" : v.active ? "density-dot-pending" : "density-dot-noise");
+            layer.appendChild(dot);
+        });
+    }
+
+    const scopedVisits = state.selectedRoomId
+        ? (visits || []).filter((v) => v.room_id === state.selectedRoomId)
+        : (visits || []);
+
+    const coreCount = scopedVisits.filter((v) => v.present).length;
+    const pendingCount = scopedVisits.filter((v) => !v.present && v.active).length;
+    const noiseCount = scopedVisits.filter((v) => !v.present && !v.active).length;
+    const total = coreCount + pendingCount + noiseCount;
+
+    const scopedRooms = state.selectedRoomId
+        ? (state.roomsData || []).filter((r) => r.room_id === state.selectedRoomId)
+        : (state.roomsData || []);
+    const area = scopedRooms.reduce((acc, r) => acc + (r.w * r.h), 0) || 1;
+    const densityRate = ((coreCount + pendingCount) / area) * 100;
+
+    const coreEl = document.getElementById("density-core-count");
+    const pendEl = document.getElementById("density-pending-count");
+    const noiseEl = document.getElementById("density-noise-count");
+    const rateEl = document.getElementById("density-rate");
+    if (coreEl) coreEl.textContent = coreCount;
+    if (pendEl) pendEl.textContent = pendingCount;
+    if (noiseEl) noiseEl.textContent = noiseCount;
+    if (rateEl) rateEl.textContent = `${densityRate.toFixed(2)} / 100u²`;
+
+    const segCore = document.getElementById("density-seg-core");
+    const segPend = document.getElementById("density-seg-pending");
+    const segNoise = document.getElementById("density-seg-noise");
+    if (segCore && segPend && segNoise) {
+        segCore.style.width = total ? `${(coreCount / total) * 100}%` : "0%";
+        segPend.style.width = total ? `${(pendingCount / total) * 100}%` : "0%";
+        segNoise.style.width = total ? `${(noiseCount / total) * 100}%` : "0%";
+    }
 }
 
 function updateFloorPlanOccupancy(rooms) {
@@ -277,20 +449,27 @@ function selectRoom(roomId) {
     if (state.snapshotData) updateFloorPlanOccupancy(state.snapshotData.rooms);
     updateDetailPanel();
 
-    // Immediately clear chart data and reset peak/live stats so previous room numbers never fluctuate into the new room
-    if (state.chart) {
-        state.chart.data.labels = [];
-        state.chart.data.datasets[0].data = [];
-        state.chart.data.datasets[1].data = [];
-        state.chart.data.datasets[2].data = [];
-        state.chart.update("none");
+    // Immediately populate from live roomHistory if streaming, or fetch cached timeseries
+    const scopeKey = state.selectedRoomId || "ALL";
+    const localHist = state.roomHistory[scopeKey] || [];
+    if (state.mode === "live" && state.simRunning && localHist.length > 0) {
+        const meta = state.roomsData.find(r => r.room_id === state.selectedRoomId);
+        const cap = meta ? meta.capacity : 0;
+        renderTimeseriesChart(localHist.map(p => ({ ...p, capacity: cap })));
+    } else {
+        if (state.chart) {
+            state.chart.data.labels = [];
+            state.chart.data.datasets[0].data = [];
+            state.chart.data.datasets[1].data = [];
+            state.chart.data.datasets[2].data = [];
+            state.chart.update("none");
+        }
+        const peakEl = document.getElementById("chart-stat-peak");
+        const liveEl = document.getElementById("chart-stat-live");
+        if (peakEl) peakEl.textContent = "0";
+        if (liveEl) liveEl.textContent = "0";
+        fetchTimeseries();
     }
-    const peakEl = document.getElementById("chart-stat-peak");
-    const liveEl = document.getElementById("chart-stat-live");
-    if (peakEl) peakEl.textContent = "0";
-    if (liveEl) liveEl.textContent = "0";
-
-    fetchTimeseries();
 
     if (window.innerWidth <= 767 && state.selectedRoomId !== null) {
         const detailsTabBtn = document.getElementById("tab-btn-details");
@@ -426,7 +605,7 @@ function renderVisitsTable() {
             <td>
                 <div class="conf-bar-container">
                     <span class="conf-val font-mono">${v.confidence.toFixed(2)}</span>
-                    <div class="stacked-bar" title="Dur: ${(v.duration_score*100).toFixed(0)}% | AP: ${(v.ap_score*100).toFixed(0)}% | RSSI: ${(v.rssi_score*100).toFixed(0)}% | Clean: ${(v.clean_score*100).toFixed(0)}%">
+                    <div class="stacked-bar" title="Dur: ${(v.duration_score * 100).toFixed(0)}% | AP: ${(v.ap_score * 100).toFixed(0)}% | RSSI: ${(v.rssi_score * 100).toFixed(0)}% | Clean: ${(v.clean_score * 100).toFixed(0)}%">
                         <div class="seg seg-dur" style="width: ${wDur}%;"></div>
                         <div class="seg seg-ap" style="width: ${wAp}%;"></div>
                         <div class="seg seg-rssi" style="width: ${wRssi}%;"></div>
@@ -473,12 +652,20 @@ function openDeviceModal(v) {
 // =============================================================================
 // Chart.js Flat Real-Time Configuration
 // =============================================================================
+function isRealtimeEpoch(epochTs) {
+    const nowSec = Date.now() / 1000;
+    return Math.abs(nowSec - epochTs) < 86400;
+}
+
 function formatChartTime(ts, spanSec = 3600) {
     const d = new Date(ts * 1000);
-    if (spanSec < 1800) {
-        return d.toISOString().substr(11, 8);
+    if (isRealtimeEpoch(ts)) {
+        if (spanSec < 1800) {
+            return d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        }
+        return d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit" });
     }
-    return d.toISOString().substr(11, 5);
+    return spanSec < 1800 ? d.toISOString().substr(11, 8) : d.toISOString().substr(11, 5);
 }
 
 function initChart() {
@@ -539,7 +726,7 @@ function initChart() {
                         color: "#111827",
                         boxWidth: 12,
                         font: { family: "Outfit", size: 10, weight: "700" },
-                        filter: function(item) {
+                        filter: function (item) {
                             if (item.datasetIndex === 2) {
                                 return Boolean(state.selectedRoomId);
                             }
@@ -554,7 +741,7 @@ function initChart() {
                     cornerRadius: 4,
                     padding: 8,
                     callbacks: {
-                        label: function(context) {
+                        label: function (context) {
                             return ` ${context.dataset.label}: ${context.parsed.y} devices`;
                         }
                     }
@@ -588,7 +775,7 @@ function updateLiveChartPoint(data) {
     if (!state.chart || !data.as_of_ts || !data.rooms) return;
 
     // Use second-level precision so real-time updates advance continuously
-    const timeLabel = new Date(data.as_of_ts * 1000).toISOString().substr(11, 8);
+    const timeLabel = formatChartTime(data.as_of_ts, 60);
 
     let curPres = 0;
     let curSeen = 0;
@@ -666,8 +853,8 @@ function updateLiveChartPoint(data) {
             state.chart.data.datasets[2].hidden = true;
         }
 
-        // Keep a rolling buffer of 60 live points
-        if (labels.length > 60) {
+        // Keep a rolling 90-second (1.5 min) live window
+        if (labels.length > 90) {
             labels.shift();
             state.chart.data.datasets[0].data.shift();
             state.chart.data.datasets[1].data.shift();
@@ -678,11 +865,13 @@ function updateLiveChartPoint(data) {
     }
 
     const maxPres = Math.max(...state.chart.data.datasets[0].data, curPres, 0);
+    const maxSeen = Math.max(...state.chart.data.datasets[1].data, curSeen, 0);
+    const maxVal = Math.max(maxPres, maxSeen);
     document.getElementById("chart-stat-peak").textContent = maxPres;
     if (state.selectedRoomId && curCap > 0) {
-        state.chart.options.scales.y.suggestedMax = Math.max(curCap + 5, maxPres + 5, 20);
+        state.chart.options.scales.y.suggestedMax = Math.max(curCap + 5, maxVal + 5, 20);
     } else {
-        state.chart.options.scales.y.suggestedMax = Math.max(maxPres * 1.15, 20);
+        state.chart.options.scales.y.suggestedMax = Math.max(Math.ceil(maxVal * 1.15), 20);
     }
     state.chart.update("none");
 }
@@ -775,20 +964,74 @@ function initControls() {
     // Clear Selection
     document.getElementById("btn-clear-selection").addEventListener("click", () => selectRoom(null));
 
-    // Simulate Data & Auto-Refresh
+    // Live Streaming Simulation (Real-Time)
+    const btnSimLive = document.getElementById("btn-simulate-live");
+    if (btnSimLive) {
+        btnSimLive.addEventListener("click", async () => {
+            btnSimLive.disabled = true;
+            try {
+                if (state.simRunning) {
+                    await fetch("/simulate/stop", { method: "POST" });
+                    syncLiveSimButton(false);
+                } else {
+                    if (state.mode !== "live") setMode("live");
+                    state.minTime = null;
+                    state.maxTime = null;
+                    state.lastLiveTs = null;
+                    state.roomHistory = {};
+                    if (state.chart) {
+                        state.chart.data.labels = [];
+                        state.chart.data.datasets[0].data = [];
+                        state.chart.data.datasets[1].data = [];
+                        state.chart.data.datasets[2].data = [];
+                        state.chart.update("none");
+                    }
+                    document.getElementById("chart-stat-peak").textContent = "0";
+                    document.getElementById("chart-stat-live").textContent = "0";
+                    const res = await fetch("/simulate/live?realtime=true", { method: "POST" });
+                    if (!res.ok) throw new Error("Live simulation failed to start");
+                    syncLiveSimButton(true);
+                    initWebSocket();
+                    setTimeout(() => {
+                        if (state.mode === "live") fetchTimeseries();
+                    }, 1200);
+                }
+            } catch (e) {
+                console.error("Live simulation error:", e);
+                alert("Live simulation error: " + e.message);
+            } finally {
+                btnSimLive.disabled = false;
+            }
+        });
+    }
+
+    // Simulate Data (Full Day Batch) & Switch to Replay View
     const btnSimulate = document.getElementById("btn-simulate");
     if (btnSimulate) {
         btnSimulate.addEventListener("click", async () => {
             const originalText = btnSimulate.textContent;
             btnSimulate.disabled = true;
-            btnSimulate.textContent = "Simulating...";
+            btnSimulate.textContent = "Loading Day...";
             try {
                 const res = await fetch("/simulate", { method: "POST" });
                 if (!res.ok) throw new Error("Simulation request failed");
-                window.location.reload();
+                syncLiveSimButton(false);
+                state.minTime = null;
+                state.maxTime = null;
+                state.lastLiveTs = null;
+                state.roomHistory = {};
+                setMode("replay");
+                await fetchTimeseries();
+                if (state.minTime !== null) {
+                    const startReplayTs = Math.min(state.maxTime || state.minTime, state.minTime + 3600);
+                    state.currentTime = startReplayTs;
+                    setupScrubber(state.minTime, state.maxTime);
+                    await fetchSnapshot(startReplayTs);
+                }
             } catch (e) {
                 console.error("Simulation error:", e);
                 alert("Simulation failed: " + e.message);
+            } finally {
                 btnSimulate.disabled = false;
                 btnSimulate.textContent = originalText;
             }
@@ -876,8 +1119,12 @@ function setMode(newMode) {
         stopPlayLoop();
         updateStatusBadge("live", "LIVE");
         initWebSocket();
+        fetchTimeseries();
     } else {
-        if (state.ws) state.ws.close();
+        if (state.ws) {
+            state.ws.onclose = null;
+            state.ws.close();
+        }
         updateStatusBadge("replay", "REPLAY");
     }
 }
@@ -924,12 +1171,18 @@ function debounceUpdate() {
         const asOf = state.mode === "replay" ? state.currentTime : null;
         fetchSnapshot(asOf);
         fetchTimeseries();
+        if (state.mode === "live") {
+            initWebSocket();
+        }
     }, 250);
 }
 
 function updateTimeDisplays(epochTs) {
     if (!epochTs) return;
-    const dtStr = new Date(epochTs * 1000).toISOString().substr(11, 8) + " UTC";
+    const d = new Date(epochTs * 1000);
+    const dtStr = isRealtimeEpoch(epochTs)
+        ? d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })
+        : d.toISOString().substr(11, 8) + " UTC";
     document.getElementById("time-display").textContent = dtStr;
     document.getElementById("scrubber-time-val").textContent = dtStr;
 }

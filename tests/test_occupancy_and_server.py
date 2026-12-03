@@ -1,10 +1,7 @@
 """Unit tests for presence/occupancy.py and server.py FastAPI endpoints."""
 
-import pytest
 from fastapi.testclient import TestClient
 
-from presence import config, db
-from presence.occupancy import snapshot, timeseries
 from server import app
 
 client = TestClient(app)
@@ -139,8 +136,56 @@ def test_timeseries_endpoint():
 
 def test_websocket_live_connection():
     """Verify WebSocket /ws/live connects and streams snapshot messages."""
-    with client.websocket_connect("/ws/live") as websocket:
+    with client.websocket_connect("/ws/live?threshold=0.60&min_minutes=5") as websocket:
         msg = websocket.receive_json()
         assert "as_of_ts" in msg
         assert "rooms" in msg
+        assert "sim_running" in msg
         assert len(msg["rooms"]) == 6
+
+
+def test_websocket_empty_db():
+    """Verify WebSocket /ws/live handles empty database without epoch 0 timestamp."""
+    client.post("/reset")
+    with client.websocket_connect("/ws/live") as websocket:
+        msg = websocket.receive_json()
+        assert msg["as_of_ts"] is None
+        assert msg["visits"] == []
+        assert len(msg["rooms"]) == 6
+
+
+def test_live_simulation_lifecycle():
+    """Verify /simulate/live, /simulate/status, and /simulate/stop endpoints."""
+    start_resp = client.post("/simulate/live?speed=120")
+    assert start_resp.status_code == 200
+    assert start_resp.json()["running"] is True
+
+    status_resp = client.get("/simulate/status")
+    assert status_resp.status_code == 200
+    assert "running" in status_resp.json()
+
+    stop_resp = client.post("/simulate/stop")
+    assert stop_resp.status_code == 200
+    assert stop_resp.json()["running"] is False
+
+
+def test_movement_page_and_occupancy_api():
+    """Verify /movement HTML page, /api/occupancy, /api/movement/history, and /ws/events."""
+    page_resp = client.get("/movement")
+    assert page_resp.status_code == 200
+    assert "Campus Flow 3D" in page_resp.text
+
+    occ_resp = client.get("/api/occupancy")
+    assert occ_resp.status_code == 200
+    occ_data = occ_resp.json()
+    assert len(occ_data) == 6
+    total_cap = sum(item["capacity"] for item in occ_data)
+    assert total_cap == 305
+
+    hist_resp = client.get("/api/movement/history?minutes=60")
+    assert hist_resp.status_code == 200
+    assert "events" in hist_resp.json()
+
+    with client.websocket_connect("/ws/events") as ws:
+        msg = ws.receive_json()
+        assert msg["type"] in {"occupancy", "event"}

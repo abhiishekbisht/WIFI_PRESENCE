@@ -43,6 +43,15 @@ python3 evaluate.py                                         # Run pilot accuracy
   - Headcount Accuracy: Mean Absolute Error (MAE) of 1.77 persons per class across 13 scheduled lecture sessions.
   - Consenting Device Tracking: 100.0% precision and 100.0% recall across 40 monitored devices.
 
+## Campus Flow 3D (`/movement`)
+The `/movement` route provides a real-time 60fps Three.js isometric visualization of all 305 seats (`InstancedMesh`) and anonymous student capsule avatars moving across the campus floor plan:
+- **4-State Avatar Machine:**
+  1. `ENTERING`: Spawns at the room doorway/corridor and walks along the waypoint graph to a deterministic free seat (`hash(student_hash)`).
+  2. `STAYING`: Smoothly sits down onto the seat; the instanced seat turns green (`#16a34a`).
+  3. `MOVING`: Stands up (seat resets to light grey `#cbd5e1`), turns amber (`#f59e0b`), and walks through the room door into one of two directional corridor lanes (`z=11.1` westbound / `z=11.9` eastbound).
+  4. `EXITED`: Walks out the right-hand building exit (`x=41.6`), fades out, and is removed.
+- **Data Flow:** `GET /api/occupancy` supplies `[zone, current, seen, capacity]` from `presence.occupancy.snapshot()`, while `WS /ws/events` streams anonymous `{student_hash, from_zone, to_zone, ts, ap_id}` transitions mapped from `data/ap_rooms.csv`. When live events are absent, an offline Simulation Mode replays realistic class-change cycles.
+
 ## Folder Structure
 ```
 .
