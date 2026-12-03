@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
@@ -7,11 +8,14 @@
     <!-- Google Fonts: Outfit & JetBrains Mono (matches 2D Monitor) -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link
+        href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&display=swap"
+        rel="stylesheet">
     <link rel="stylesheet" href="/style.css?v=4">
     <link rel="stylesheet" href="/movement.css?v=2">
     <script src="/three.min.js"></script>
 </head>
+
 <body class="movement-body">
     <header class="topbar">
         <div class="brand">
@@ -27,16 +31,20 @@
             <div id="movement-clock" class="time-display font-mono">--:--:--</div>
         </div>
         <div class="topbar-actions">
-            <label class="toggle-chip" title="Toggle offline simulation replay">
-                <input type="checkbox" id="toggle-sim-mode" checked>
+            <label class="toggle-chip"
+                title="Toggle offline simulation replay (only needed when server is disconnected)">
+                <input type="checkbox" id="toggle-sim-mode">
                 <span>Offline Sim</span>
             </label>
             <label class="toggle-chip" title="Color avatars by FSM state">
                 <input type="checkbox" id="toggle-state-color" checked>
                 <span>State Colors</span>
             </label>
-            <button id="btn-live-sim-3d" class="btn btn-primary" title="Start/stop shared real-time backend stream">Live Sim</button>
-            <button id="btn-full-day-3d" class="btn btn-secondary" title="Load full 7-hour teaching day for scrubber replay">Full Day</button>
+            <button id="btn-ap-clustering" class="btn btn-secondary" title="Mohottige et al. (2022) AP-to-Room Clustering (Synthetic)">AP Clustering</button>
+            <button id="btn-live-sim-3d" class="btn btn-primary" title="Start/stop shared real-time backend stream">Live
+                Sim</button>
+            <button id="btn-full-day-3d" class="btn btn-secondary"
+                title="Load full 7-hour teaching day for scrubber replay">Full Day</button>
             <button id="btn-reset-3d" class="btn btn-outline-danger" title="Clear database events">Reset DB</button>
             <a href="/" class="btn btn-secondary" style="text-decoration:none;">&larr; 2D Monitor</a>
         </div>
@@ -47,18 +55,20 @@
             <div class="camera-toolbar">
                 <div id="camera-presets" class="camera-presets"></div>
                 <div class="camera-actions">
+                    <span id="render-stats-badge" class="badge font-mono"
+                        title="Live WebGL draw call and instanced component inventory">775 inst</span>
                     <button id="btn-follow-student" class="cam-btn cam-btn-accent">Follow Student</button>
                     <button id="btn-class-change" class="cam-btn cam-btn-warn">Class Change</button>
                 </div>
             </div>
 
             <div class="ap-explain-banner">
-                <span class="ap-banner-badge">AP HANDOFF LOGIC</span>
+                <span class="ap-banner-badge">AP HANDOFF &amp; ILLUSTRATIVE 3D</span>
                 <span class="ap-banner-text">
-                    Seated in class = associated to room AP (<code class="font-mono">AP_R101</code>) &rarr;
-                    Walking out = roams to <code class="font-mono">AP_CORR</code> (Amber) &rarr;
-                    Enters next room = <code class="font-mono">AP_R102</code> &rarr;
-                    DBSCAN filters brief walk-bys (<code class="font-mono">Red</code>)
+                    Illustrative seat visualization &mdash; not measured chair location.
+                    Room AP (<code class="font-mono">AP_R101</code>) &rarr; Corridor (<code
+                        class="font-mono">AP_CORR</code>) &rarr;
+                    Scoped HMAC-SHA-256 device pseudonyms (MAC randomization splits intervals).
                 </span>
             </div>
 
@@ -73,12 +83,15 @@
             <div class="visits-section visits-section-3d">
                 <div class="visits-header">
                     <div class="visits-title-box">
-                        <h3>Device Room Visits <span id="visits-scope-3d" class="visits-scope-tag">(All Rooms)</span></h3>
+                        <h3>Device Room Visits <span id="visits-scope-3d" class="visits-scope-tag">(All Rooms)</span>
+                        </h3>
                         <span id="visits-count-3d" class="badge">0 visits</span>
-                        <button id="btn-clear-room-3d" class="btn btn-sm btn-secondary" style="display:none;">All Rooms</button>
+                        <button id="btn-clear-room-3d" class="btn btn-sm btn-secondary" style="display:none;">All
+                            Rooms</button>
                     </div>
                     <div class="table-tools">
-                        <input type="text" id="device-search-3d" class="search-input font-mono" placeholder="Filter MAC...">
+                        <input type="text" id="device-search-3d" class="search-input font-mono"
+                            placeholder="Filter MAC...">
                         <div class="table-filter-pills">
                             <button class="pill-btn active" data-filter="all">All</button>
                             <button class="pill-btn" data-filter="present">Present</button>
@@ -99,7 +112,9 @@
                             </tr>
                         </thead>
                         <tbody id="visits-tbody-3d">
-                            <tr><td colspan="6" class="table-empty">Waiting for device telemetry...</td></tr>
+                            <tr>
+                                <td colspan="6" class="table-empty">Waiting for device telemetry...</td>
+                            </tr>
                         </tbody>
                     </table>
                 </div>
@@ -115,7 +130,7 @@
                 </div>
                 <div class="dict-summary-row">
                     <div class="dict-stat dict-present">
-                        <span class="dict-stat-label">Present</span>
+                        <span class="dict-stat-label">Est. Occupied</span>
                         <span id="sum-present" class="dict-stat-val font-mono">0</span>
                     </div>
                     <div class="dict-stat dict-filtered">
@@ -129,19 +144,22 @@
                 </div>
                 <div class="dict-list">
                     <div class="dict-item">
-                        <span class="dict-key"><i class="leg-dot st-staying"></i><strong>Confirmed Present</strong></span>
-                        <span class="dict-desc">Seated &ge; 5 min &amp; confidence &ge; 0.60. Green seat &amp; avatar.</span>
+                        <span class="dict-key"><i class="leg-dot st-staying"></i><strong>Est. Occupied (Device)</strong></span>
+                        <span class="dict-desc">Synthetic prototype &ge; 5 min &amp; conf &ge; 0.60 (not verified personal identity).</span>
                     </div>
                     <div class="dict-item">
                         <span class="dict-key"><i class="leg-dot st-noise"></i><strong>Filtered (Noise)</strong></span>
                         <span class="dict-desc">Brief walk-bys or weak/unstable RSSI rejected by DBSCAN.</span>
                     </div>
                     <div class="dict-item">
-                        <span class="dict-key"><i class="leg-dot st-moving"></i><strong>Moving (AP Handoff)</strong></span>
-                        <span class="dict-desc">Roamed from Room AP to <code class="font-mono">AP_CORR</code> in corridor.</span>
+                        <span class="dict-key"><i class="leg-dot st-moving"></i><strong>Moving (AP
+                                Handoff)</strong></span>
+                        <span class="dict-desc">Roamed from Room AP to <code class="font-mono">AP_CORR</code> in
+                            corridor.</span>
                     </div>
                     <div class="dict-item">
-                        <span class="dict-key"><i class="leg-dot st-entering"></i><strong>Entering / Empty Seat</strong></span>
+                        <span class="dict-key"><i class="leg-dot st-entering"></i><strong>Entering / Empty
+                                Seat</strong></span>
                         <span class="dict-desc">Blue = walking to seat; Light grey = unoccupied desk.</span>
                     </div>
                 </div>
@@ -149,13 +167,15 @@
 
             <div class="side-card">
                 <div class="side-card-head">
-                    <h3>Last-Hour Replay</h3>
+                    <h3>Day / History Replay</h3>
                     <span id="history-time-val" class="font-mono side-time">--:--:--</span>
                 </div>
                 <input id="history-scrubber" type="range" min="0" max="100" value="100" class="slider" disabled>
                 <div class="scrubber-foot">
-                    <span class="scrubber-hint">Scrub historical AP snapshots</span>
-                    <button id="btn-resume-live" class="btn btn-sm btn-primary" style="display:none;">Resume Live</button>
+                    <button id="btn-play-replay-3d" class="btn btn-sm btn-secondary" type="button" style="display:none;">⏸ Pause</button>
+                    <span class="scrubber-hint">Auto-plays 7h day (~70s)</span>
+                    <button id="btn-resume-live" class="btn btn-sm btn-primary" style="display:none;">Resume
+                        Live</button>
                 </div>
             </div>
 
@@ -208,28 +228,36 @@
                                 <span>Duration Score (Weight: 40%)</span>
                                 <strong id="modal3d-score-dur" class="font-mono">0.00</strong>
                             </div>
-                            <div class="score-bar-bg"><div id="modal3d-bar-dur" class="score-bar-fill seg-dur"></div></div>
+                            <div class="score-bar-bg">
+                                <div id="modal3d-bar-dur" class="score-bar-fill seg-dur"></div>
+                            </div>
                         </div>
                         <div class="score-item">
                             <div class="score-item-head">
                                 <span>AP Consistency (Weight: 25%)</span>
                                 <strong id="modal3d-score-ap" class="font-mono">0.00</strong>
                             </div>
-                            <div class="score-bar-bg"><div id="modal3d-bar-ap" class="score-bar-fill seg-ap"></div></div>
+                            <div class="score-bar-bg">
+                                <div id="modal3d-bar-ap" class="score-bar-fill seg-ap"></div>
+                            </div>
                         </div>
                         <div class="score-item">
                             <div class="score-item-head">
                                 <span>RSSI Stability (Weight: 20%)</span>
                                 <strong id="modal3d-score-rssi" class="font-mono">0.00</strong>
                             </div>
-                            <div class="score-bar-bg"><div id="modal3d-bar-rssi" class="score-bar-fill seg-rssi"></div></div>
+                            <div class="score-bar-bg">
+                                <div id="modal3d-bar-rssi" class="score-bar-fill seg-rssi"></div>
+                            </div>
                         </div>
                         <div class="score-item">
                             <div class="score-item-head">
                                 <span>DBSCAN Cleanliness (Weight: 15%)</span>
                                 <strong id="modal3d-score-cln" class="font-mono">0.00</strong>
                             </div>
-                            <div class="score-bar-bg"><div id="modal3d-bar-cln" class="score-bar-fill seg-cln"></div></div>
+                            <div class="score-bar-bg">
+                                <div id="modal3d-bar-cln" class="score-bar-fill seg-cln"></div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -237,6 +265,8 @@
         </div>
     </div>
 
-    <script type="module" src="/movement/main.js?v=4"></script>
+    <script src="/ap_mapping_ui.js?v=1"></script>
+    <script type="module" src="/movement/main.js?v=9"></script>
 </body>
+
 </html>

@@ -1,0 +1,9 @@
+{
+  "seed": 42,
+  "base_date": "2026-12-03",
+  "source_dataset": "SYNTHETIC",
+  "include_ambiguous_overlap": true,
+  "n_rooms": 6,
+  "n_aps": 6,
+  "n_sessions": 384
+}

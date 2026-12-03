@@ -5,7 +5,7 @@
 import { createCampusScene, ZONES, CORRIDOR_ZONE } from "./scene/campusScene.js";
 import { buildCampusSeating } from "./seating/seatingBuilder.js";
 import { createAgentManager } from "./agents/studentAgents.js";
-import { createMovementFeed, getDefaultOccupancy } from "./hooks/useMovementFeed.js";
+import { createMovementFeed, getDefaultOccupancy } from "./hooks/useMovementFeed.js?v=6";
 
 document.addEventListener("DOMContentLoaded", async () => {
     const viewport = document.getElementById("viewport-3d");
@@ -31,7 +31,93 @@ document.addEventListener("DOMContentLoaded", async () => {
     const btnReset3d = document.getElementById("btn-reset-3d");
     const scrubber = document.getElementById("history-scrubber");
     const scrubberVal = document.getElementById("history-time-val");
+    const btnPlayReplay3d = document.getElementById("btn-play-replay-3d");
     const btnResumeLive = document.getElementById("btn-resume-live");
+    let replayTimer3d = null;
+    let replayPlaying3d = false;
+    let replaySpeed3d = 360;
+
+    function saveReplayState3d(active, curTs) {
+        try {
+            const minTs = parseInt(scrubber.min, 10);
+            const maxTs = parseInt(scrubber.max, 10);
+            if (!active || Number.isNaN(minTs) || Number.isNaN(maxTs)) {
+                localStorage.removeItem("synopsis_replay_state");
+                return;
+            }
+            localStorage.setItem(
+                "synopsis_replay_state",
+                JSON.stringify({
+                    active: true,
+                    playing: Boolean(replayPlaying3d),
+                    currentTs: curTs,
+                    minTs,
+                    maxTs,
+                    speed: replaySpeed3d,
+                    updatedAt: Date.now(),
+                })
+            );
+        } catch (_) {}
+    }
+
+    function readProjectedReplayState3d() {
+        try {
+            const raw = localStorage.getItem("synopsis_replay_state");
+            if (!raw) return null;
+            const st = JSON.parse(raw);
+            if (!st || !st.active || st.minTs == null || st.maxTs == null || st.maxTs <= st.minTs) return null;
+            let ts = Number(st.currentTs ?? st.minTs);
+            if (st.playing && st.updatedAt) {
+                const elapsedSec = Math.max(0, (Date.now() - st.updatedAt) / 1000);
+                const span = st.maxTs - st.minTs;
+                ts = st.minTs + (((ts - st.minTs) + Math.round(elapsedSec * (st.speed || 360))) % (span + 1));
+            }
+            return { ...st, currentTs: ts };
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function stopReplay3d() {
+        replayPlaying3d = false;
+        if (replayTimer3d) clearInterval(replayTimer3d);
+        replayTimer3d = null;
+        if (btnPlayReplay3d) btnPlayReplay3d.textContent = "▶ Play";
+    }
+
+    function startReplay3d(startAtTs = null, speed = 360) {
+        stopReplay3d();
+        const minTs = parseInt(scrubber.min, 10);
+        const maxTs = parseInt(scrubber.max, 10);
+        if (Number.isNaN(minTs) || Number.isNaN(maxTs) || maxTs <= minTs) return;
+        replaySpeed3d = speed || 360;
+        let curTs = startAtTs !== null ? startAtTs : parseInt(scrubber.value, 10);
+        if (Number.isNaN(curTs) || curTs < minTs || curTs > maxTs) curTs = minTs;
+
+        replayPlaying3d = true;
+        if (btnPlayReplay3d) {
+            btnPlayReplay3d.style.display = "inline-flex";
+            btnPlayReplay3d.textContent = "⏸ Pause";
+        }
+        btnResumeLive.style.display = "inline-flex";
+        scrubber.value = curTs;
+        scrubberVal.textContent = formatEpoch(curTs);
+        clockEl.textContent = formatEpoch(curTs);
+        saveReplayState3d(true, curTs);
+        feed.fetchOccupancyAt(curTs);
+
+        const tickMs = replaySpeed3d >= 120 ? 500 : 1000;
+        const stepSec = Math.max(1, Math.round(replaySpeed3d * (tickMs / 1000)));
+        replayTimer3d = setInterval(() => {
+            curTs += stepSec;
+            if (curTs > maxTs) curTs = minTs;
+            scrubber.value = curTs;
+            scrubberVal.textContent = formatEpoch(curTs);
+            clockEl.textContent = formatEpoch(curTs);
+            saveReplayState3d(true, curTs);
+            feed.fetchOccupancyAt(curTs);
+        }, tickMs);
+    }
 
     let backendSimRunning = false;
     function formatEpoch(ts) {
@@ -54,6 +140,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     const sumFilteredEl = document.getElementById("sum-filtered");
     const sumTransitEl = document.getElementById("sum-transit");
     const totalSeenBadge = document.getElementById("total-seen-badge");
+    const renderStatsBadge = document.getElementById("render-stats-badge");
+    const dbSyncChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("synopsis_db_sync") : null;
+    function emitDbSync(type) {
+        const msg = { type, source: "3d", ts: Date.now() };
+        if (dbSyncChannel) dbSyncChannel.postMessage(msg);
+        try {
+            localStorage.setItem("synopsis_db_sync", JSON.stringify(msg));
+        } catch (_) {}
+    }
 
     let followTarget = null;
     let simElapsed = 0;
@@ -62,12 +157,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     let filterStatus = "all";
     let searchQuery = "";
     let liveVisits = [];
-    let latestZoneStats = getDefaultOccupancy();
+    let latestZoneStats = [
+        ...ZONES.map((z) => ({ zone: z.name, room_id: z.id, current: 0, seen: 0, filtered: 0, capacity: z.cap })),
+        { zone: "Corridor", room_id: "CORR", current: 0, seen: 0, filtered: 0, capacity: 0 },
+    ];
     const seenOffsetByZone = {};
     const filteredByZone = {};
     ZONES.forEach((z) => {
-        seenOffsetByZone[z.id] = z.defaultSeen;
-        filteredByZone[z.id] = Math.max(0, z.defaultSeen - z.defaultNow);
+        seenOffsetByZone[z.id] = 0;
+        filteredByZone[z.id] = 0;
     });
 
     const roomNameById = { CORR: "Corridor" };
@@ -101,7 +199,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
         const statusEl = document.getElementById("modal3d-stat-status");
         statusEl.className = v.present ? "tag-present font-mono" : "tag-filtered font-mono";
-        statusEl.textContent = v.present ? "CONFIRMED PRESENT" : "FILTERED (NOISE/WALK-BY)";
+        statusEl.textContent = v.present ? "EST. OCCUPIED (DEVICE)" : "FILTERED (NOISE/WALK-BY)";
 
         document.getElementById("modal3d-stat-conf").textContent = `${v.confidence.toFixed(2)} / 1.00`;
         document.getElementById("modal3d-stat-duration").textContent = `${Math.round(v.duration_sec / 60)} min (${v.duration_sec}s)`;
@@ -211,7 +309,7 @@ document.addEventListener("DOMContentLoaded", async () => {
                         </div>
                     </div>
                 </td>
-                <td><span class="${v.present ? "tag-present" : "tag-filtered"}">${v.present ? "CONFIRMED PRESENT" : "FILTERED NOISE"}</span></td>
+                <td><span class="${v.present ? "tag-present" : "tag-filtered"}">${v.present ? "EST. OCCUPIED (DEVICE)" : "FILTERED NOISE"}</span></td>
             `;
             tr.addEventListener("click", () => openDeviceModal3d(v));
             tbody3d.appendChild(tr);
@@ -318,6 +416,37 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (totalSeenBadge) totalSeenBadge.textContent = `${totalSeen} seen`;
     }
 
+    function applyReset3d(emptyMsg = "Database reset — waiting for telemetry...", resetRooms = null) {
+        stopReplay3d();
+        if (btnPlayReplay3d) btnPlayReplay3d.style.display = "none";
+        syncLiveSimBtn(false);
+        saveReplayState3d(false, null);
+        followTarget = null;
+        if (btnFollow) btnFollow.textContent = "Follow Student";
+        feedList.length = 0;
+        feedEl.innerHTML = `<div class="feed-empty">${emptyMsg}</div>`;
+        liveVisits = [];
+        ZONES.forEach((z) => {
+            seenOffsetByZone[z.id] = 0;
+            filteredByZone[z.id] = 0;
+        });
+        const zeroRooms = resetRooms || [
+            ...ZONES.map((z) => ({ zone: z.name, room_id: z.id, current: 0, seen: 0, filtered: 0, capacity: z.cap })),
+            { zone: "Corridor", room_id: "CORR", current: 0, seen: 0, filtered: 0, capacity: 0 },
+        ];
+        latestZoneStats = zeroRooms;
+        agents.seedInitialOccupancy(zeroRooms);
+        clockEl.textContent = "--:--:--";
+        if (scrubber) {
+            scrubber.disabled = true;
+            scrubber.value = scrubber.min || 0;
+        }
+        if (scrubberVal) scrubberVal.textContent = "--:--:--";
+        if (btnResumeLive) btnResumeLive.style.display = "none";
+        refreshHud(false);
+        renderVisitsTable3d();
+    }
+
     const feed = createMovementFeed({
         onOccupancy: (rooms, resetScene, ts, visits) => {
             latestZoneStats = rooms;
@@ -332,11 +461,9 @@ document.addEventListener("DOMContentLoaded", async () => {
             if (resetScene) {
                 agents.seedInitialOccupancy(rooms);
             } else {
-                agents.reconcileOccupancy(rooms);
+                agents.reconcileOccupancy(rooms, visits);
             }
-            if (ts) {
-                clockEl.textContent = formatEpoch(ts);
-            }
+            clockEl.textContent = ts ? formatEpoch(ts) : "--:--:--";
             refreshHud(false);
             renderVisitsTable3d();
         },
@@ -354,14 +481,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         onBackendSimState: (running) => {
             syncLiveSimBtn(running);
         },
-        onReset: () => {
-            feedList.length = 0;
-            feedEl.innerHTML = `<div class="feed-empty">Database reset — waiting for telemetry...</div>`;
-            ZONES.forEach((z) => { seenOffsetByZone[z.id] = 0; });
-            agents.seedInitialOccupancy(
-                ZONES.map((z) => ({ zone: z.name, room_id: z.id, current: 0, seen: 0, capacity: z.cap }))
-            );
-            refreshHud(false);
+        onReset: (zeroRooms) => {
+            applyReset3d("Database reset — waiting for telemetry...", zeroRooms);
         },
         onHistoryLoaded: (hist) => {
             if (hist && hist.min_ts && hist.max_ts) {
@@ -431,12 +552,17 @@ document.addEventListener("DOMContentLoaded", async () => {
                 if (backendSimRunning) {
                     await fetch("/simulate/stop", { method: "POST" });
                     syncLiveSimBtn(false);
+        saveReplayState3d(false, null);
                 } else {
                     feedList.length = 0;
                     feedEl.innerHTML = `<div class="feed-empty">Starting live stream...</div>`;
                     feed.setSimMode(false);
                     const res = await fetch("/simulate/live?realtime=true", { method: "POST" });
                     if (!res.ok) throw new Error("Live simulation failed");
+                    stopReplay3d();
+                    if (btnPlayReplay3d) btnPlayReplay3d.style.display = "none";
+                    if (btnResumeLive) btnResumeLive.style.display = "none";
+                    saveReplayState3d(false, null);
                     syncLiveSimBtn(true);
                     await feed.fetchInitialOccupancy();
                 }
@@ -457,17 +583,14 @@ document.addEventListener("DOMContentLoaded", async () => {
                 const res = await fetch("/simulate", { method: "POST" });
                 if (!res.ok) throw new Error("Full day simulation failed");
                 syncLiveSimBtn(false);
+        saveReplayState3d(false, null);
                 feed.setSimMode(false);
+                emitDbSync("simulate");
                 await feed.fetchHistory(480);
                 const minTs = parseInt(scrubber.min, 10);
                 const maxTs = parseInt(scrubber.max, 10);
                 if (!Number.isNaN(minTs) && !Number.isNaN(maxTs)) {
-                    const peakTs = Math.min(maxTs, minTs + 3600);
-                    scrubber.value = peakTs;
-                    scrubberVal.textContent = formatEpoch(peakTs);
-                    clockEl.textContent = formatEpoch(peakTs);
-                    btnResumeLive.style.display = "inline-flex";
-                    await feed.fetchOccupancyAt(peakTs);
+                    startReplay3d(minTs);
                 }
             } catch (err) {
                 console.error("3D Full Day error:", err);
@@ -480,15 +603,37 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     if (btnReset3d) {
         btnReset3d.addEventListener("click", async () => {
-            if (confirm("Reset database events?")) {
-                await fetch("/reset", { method: "POST" });
-                syncLiveSimBtn(false);
-                feedList.length = 0;
-                feedEl.innerHTML = `<div class="feed-empty">Database cleared.</div>`;
-                feed.setSimMode(true);
+            if (confirm("Reset database events for both 2D & 3D views?")) {
+                const res = await fetch("/reset", { method: "POST" });
+                if (res.ok) {
+                    feed.handleDbReset();
+                    emitDbSync("reset");
+                }
             }
         });
     }
+
+    async function handleCrossTabSync(msg) {
+        if (!msg || msg.source === "3d") return;
+        if (msg.type === "reset") {
+            feed.handleDbReset();
+        } else if (msg.type === "simulate") {
+            feed.setSimMode(false);
+            await feed.fetchHistory(480);
+            const minTs = parseInt(scrubber.min, 10);
+            if (!Number.isNaN(minTs)) startReplay3d(minTs);
+        }
+    }
+    if (dbSyncChannel) {
+        dbSyncChannel.onmessage = (e) => handleCrossTabSync(e.data);
+    }
+    window.addEventListener("storage", (e) => {
+        if (e.key === "synopsis_db_sync" && e.newValue) {
+            try {
+                handleCrossTabSync(JSON.parse(e.newValue));
+            } catch (_) {}
+        }
+    });
 
     colorToggle.addEventListener("change", (e) => {
         agents.setColorByState(e.target.checked);
@@ -542,27 +687,64 @@ document.addEventListener("DOMContentLoaded", async () => {
     // History Time Scrubber
     let scrubTimer = null;
     scrubber.addEventListener("input", (e) => {
+        stopReplay3d();
         const ts = parseInt(e.target.value, 10);
         scrubberVal.textContent = formatEpoch(ts);
         clockEl.textContent = formatEpoch(ts);
         btnResumeLive.style.display = "inline-flex";
+        saveReplayState3d(true, ts);
         clearTimeout(scrubTimer);
         scrubTimer = setTimeout(() => {
             feed.fetchOccupancyAt(ts);
         }, 160);
     });
 
+    if (btnPlayReplay3d) {
+        btnPlayReplay3d.addEventListener("click", () => {
+            if (replayPlaying3d) {
+                stopReplay3d();
+                saveReplayState3d(true, parseInt(scrubber.value, 10));
+            } else {
+                startReplay3d(null, replaySpeed3d);
+            }
+        });
+    }
+
     btnResumeLive.addEventListener("click", () => {
+        stopReplay3d();
+        saveReplayState3d(false, null);
+        if (btnPlayReplay3d) btnPlayReplay3d.style.display = "none";
         btnResumeLive.style.display = "none";
         feed.resumeLive();
     });
 
-    // Initialize default occupancy -> fetch real API -> connect WebSocket
-    agents.seedInitialOccupancy(getDefaultOccupancy());
-    refreshHud(true);
+    // Initialize at 0 -> fetch real DB occupancy -> connect WebSocket
+    agents.seedInitialOccupancy(latestZoneStats);
+    refreshHud(false);
     renderVisitsTable3d();
     await feed.fetchInitialOccupancy();
-    await feed.fetchHistory();
+    await feed.fetchHistory(480);
+    const savedReplay3d = readProjectedReplayState3d();
+    if (savedReplay3d && !backendSimRunning) {
+        const minTs = parseInt(scrubber.min, 10);
+        const maxTs = parseInt(scrubber.max, 10);
+        if (!Number.isNaN(minTs) && !Number.isNaN(maxTs) && maxTs > minTs) {
+            const clampedTs = Math.max(minTs, Math.min(maxTs, savedReplay3d.currentTs));
+            if (savedReplay3d.playing) {
+                startReplay3d(clampedTs, savedReplay3d.speed || 360);
+            } else {
+                scrubber.value = clampedTs;
+                scrubberVal.textContent = formatEpoch(clampedTs);
+                clockEl.textContent = formatEpoch(clampedTs);
+                if (btnPlayReplay3d) {
+                    btnPlayReplay3d.style.display = "inline-flex";
+                    btnPlayReplay3d.textContent = "▶ Play";
+                }
+                btnResumeLive.style.display = "inline-flex";
+                await feed.fetchOccupancyAt(clampedTs);
+            }
+        }
+    }
     feed.connectWebSocket();
 
     // Main 60fps Animation Loop
@@ -628,6 +810,10 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (hudTimer >= 0.35) {
             hudTimer = 0;
             refreshHud(feed.isSimEnabled());
+            if (renderStatsBadge && typeof campus.getRenderStats === "function") {
+                const stats = campus.getRenderStats();
+                renderStatsBadge.textContent = `${stats.calls} draws · ${seating.totalComponents} inst (illustrative)`;
+            }
         }
 
         campus.renderer.render(campus.scene, campus.camera);

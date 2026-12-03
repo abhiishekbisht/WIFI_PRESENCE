@@ -1,6 +1,7 @@
 """FastAPI backend server for Wi-Fi presence telemetry, snapshots, and real-time monitoring."""
 
 import asyncio
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,86 @@ _live_sim_state: dict[str, Any] = {
     "total_events": 0,
     "current_ts": None,
 }
+_snapshot_sync_lock = threading.Lock()
+_snapshot_cache: dict[
+    tuple[Any, ...], tuple[list[dict[str, Any]], Any, int | None]
+] = {}
+_inflight_snapshots: dict[tuple[Any, ...], asyncio.Task] = {}
+_SNAPSHOT_CACHE_MAX = 32
+_db_reset_seq = 0
+
+
+def _get_events_version() -> tuple[int, int, int | None]:
+    """Return lightweight (max_rowid, event_count, max_ts) tuple for cache keying."""
+    with db.get_connection() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(rowid), 0), COUNT(*), MAX(ts) FROM events"
+        ).fetchone()
+    return (int(row[0]), int(row[1]), int(row[2]) if row[2] is not None else None)
+
+
+def _cached_snapshot(
+    as_of_ts: int | None,
+    threshold: float,
+    min_seconds: int,
+) -> tuple[list[dict[str, Any]], Any, int | None]:
+    """Compute or return cached snapshot keyed by DB version, timestamp, and model params."""
+    db_ver = _get_events_version()
+    eval_ts = int(as_of_ts) if as_of_ts is not None else db_ver[2]
+    key = (
+        db_ver,
+        eval_ts,
+        round(float(threshold), 4),
+        int(min_seconds),
+        config.MODEL_VERSION,
+    )
+    with _snapshot_sync_lock:
+        if key in _snapshot_cache:
+            return _snapshot_cache[key]
+    result = snapshot(as_of_ts=eval_ts, threshold=threshold, min_seconds=min_seconds)
+    with _snapshot_sync_lock:
+        if (
+            _snapshot_cache
+            and next(iter(_snapshot_cache))[0] != db_ver
+            or len(_snapshot_cache) >= _SNAPSHOT_CACHE_MAX
+        ):
+            _snapshot_cache.clear()
+        _snapshot_cache[key] = result
+    return result
+
+
+async def get_or_refresh_snapshot(
+    as_of_ts: int | None = None,
+    threshold: float = config.CONF_THRESHOLD,
+    min_seconds: int = config.MIN_PRESENT_SEC,
+) -> tuple[list[dict[str, Any]], Any, int | None]:
+    """Coalesce concurrent snapshot evaluations across HTTP and WebSocket callers."""
+    db_ver = await asyncio.to_thread(_get_events_version)
+    eval_ts = int(as_of_ts) if as_of_ts is not None else db_ver[2]
+    key = (
+        db_ver,
+        eval_ts,
+        round(float(threshold), 4),
+        int(min_seconds),
+        config.MODEL_VERSION,
+    )
+    with _snapshot_sync_lock:
+        cached = _snapshot_cache.get(key)
+        if cached is not None:
+            return cached
+    task = _inflight_snapshots.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(
+            asyncio.to_thread(_cached_snapshot, eval_ts, threshold, min_seconds)
+        )
+        _inflight_snapshots[key] = task
+
+        def _cleanup(done_task: asyncio.Task, cache_key: tuple[Any, ...] = key) -> None:
+            if _inflight_snapshots.get(cache_key) is done_task:
+                _inflight_snapshots.pop(cache_key, None)
+
+        task.add_done_callback(_cleanup)
+    return await asyncio.shield(task)
 
 
 async def _stop_live_simulation() -> None:
@@ -48,7 +129,7 @@ async def _stop_live_simulation() -> None:
 def _build_realtime_stream(
     now_ts: int,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Generate a calm, realistic campus stream: settled class + gradual arrivals + sparse walk-bys & transfers."""
+    """Generate a live arrival stream from t = now_ts+1 with zero pre-backdated attendance."""
     import random
 
     import numpy as np
@@ -62,6 +143,7 @@ def _build_realtime_stream(
     stream_events: list[dict[str, Any]] = []
     truth: list[dict[str, Any]] = []
 
+    # Gradual real-time arrivals starting strictly after Live Sim is clicked (no 8-min backfill).
     room_targets = [
         ("R101", 18, 5),
         ("R102", 19, 5),
@@ -69,92 +151,76 @@ def _build_realtime_stream(
         ("LAB1", 13, 4),
         ("HALL", 27, 8),
     ]
-    for room_id, settled_count, late_count in room_targets:
+    total_students = sum(s + l for _, s, l in room_targets)
+    arrival_idx = 0
+    for room_id, wave1_count, wave2_count in room_targets:
         aps = sim.room_to_aps.get(room_id, ["AP_CORR"])
-        for idx in range(settled_count + late_count):
+        for idx in range(wave1_count + wave2_count):
             mac = sim._generate_mac()
             dev_id = db.hash_device(mac)
             ap = rng.choice(aps)
             base_rssi = float(np_rng.normal(-55.0, 2.8))
 
-            if idx < settled_count:
-                arr_ts = now_ts - rng.randint(310, 450)
-                dep_ts = now_ts + rng.randint(900, 1800)
-                t = arr_ts
-                while t <= now_ts:
-                    ev_type = "connect" if t == arr_ts else "heartbeat"
-                    rssi = int(np.clip(base_rssi + np_rng.normal(0, 1.5), -90, -35))
-                    warmup_events.append(
-                        {
-                            "ts": t,
-                            "mac": mac,
-                            "device_id": dev_id,
-                            "ap_id": ap,
-                            "event_type": ev_type,
-                            "rssi": rssi,
-                        }
-                    )
-                    t += 10
-                while t < dep_ts:
-                    rssi = int(np.clip(base_rssi + np_rng.normal(0, 1.5), -90, -35))
-                    stream_events.append(
-                        {
-                            "ts": t,
-                            "mac": mac,
-                            "device_id": dev_id,
-                            "ap_id": ap,
-                            "event_type": "heartbeat",
-                            "rssi": rssi,
-                        }
-                    )
-                    t += 10
-                stream_events.append(
-                    {
-                        "ts": dep_ts,
-                        "mac": mac,
-                        "device_id": dev_id,
-                        "ap_id": ap,
-                        "event_type": "disconnect",
-                        "rssi": int(np.clip(base_rssi, -90, -35)),
-                    }
+            # First wave walks in smoothly over 1..60s; remainder join over 61..300s
+            if idx < wave1_count:
+                corr_ts = (
+                    now_ts
+                    + 1
+                    + int((arrival_idx / max(1, total_students)) * 45)
+                    + rng.randint(0, 12)
                 )
             else:
-                arr_ts = now_ts + rng.randint(8, 1750)
-                dep_ts = arr_ts + rng.randint(600, 1500)
+                corr_ts = now_ts + 50 + rng.randint(0, 220)
+            arrival_idx += 1
+
+            arr_ts = corr_ts + rng.randint(4, 7)
+            dep_ts = arr_ts + rng.randint(720, 1800)
+
+            # First associate briefly with AP_CORR while walking through the corridor
+            stream_events.append(
+                {
+                    "ts": corr_ts,
+                    "mac": mac,
+                    "device_id": dev_id,
+                    "ap_id": "AP_CORR",
+                    "event_type": "connect",
+                    "rssi": -66,
+                }
+            )
+            stream_events.append(
+                {
+                    "ts": arr_ts,
+                    "mac": mac,
+                    "device_id": dev_id,
+                    "ap_id": ap,
+                    "event_type": "connect",
+                    "rssi": int(np.clip(base_rssi, -90, -35)),
+                }
+            )
+            t = arr_ts + 10
+            while t < dep_ts:
+                rssi = int(np.clip(base_rssi + np_rng.normal(0, 1.5), -90, -35))
                 stream_events.append(
                     {
-                        "ts": arr_ts,
+                        "ts": t,
                         "mac": mac,
                         "device_id": dev_id,
                         "ap_id": ap,
-                        "event_type": "connect",
-                        "rssi": int(np.clip(base_rssi, -90, -35)),
+                        "event_type": "heartbeat",
+                        "rssi": rssi,
                     }
                 )
-                t = arr_ts + 10
-                while t < dep_ts:
-                    rssi = int(np.clip(base_rssi + np_rng.normal(0, 1.5), -90, -35))
-                    stream_events.append(
-                        {
-                            "ts": t,
-                            "mac": mac,
-                            "device_id": dev_id,
-                            "ap_id": ap,
-                            "event_type": "heartbeat",
-                            "rssi": rssi,
-                        }
-                    )
-                    t += 10
-                stream_events.append(
-                    {
-                        "ts": dep_ts,
-                        "mac": mac,
-                        "device_id": dev_id,
-                        "ap_id": ap,
-                        "event_type": "disconnect",
-                        "rssi": int(np.clip(base_rssi, -90, -35)),
-                    }
-                )
+                t += 10
+            stream_events.append(
+                {
+                    "ts": dep_ts,
+                    "mac": mac,
+                    "device_id": dev_id,
+                    "ap_id": ap,
+                    "event_type": "disconnect",
+                    "rssi": int(np.clip(base_rssi, -90, -35)),
+                }
+            )
 
             truth.append(
                 {
@@ -209,7 +275,7 @@ def _build_realtime_stream(
             }
         )
 
-    # Calm scheduled room-to-room AP handoff transfers (~1 every 38s)
+    # Calm scheduled room-to-room AP handoff transfers (~1 every 38s, starting after arrivals)
     room_ids = [r for r, _, _ in room_targets]
     for k in range(28):
         mac = sim._generate_mac()
@@ -217,23 +283,24 @@ def _build_realtime_stream(
         r_from, r_to = rng.sample(room_ids, 2)
         ap_from = rng.choice(sim.room_to_aps.get(r_from, ["AP_R101"]))
         ap_to = rng.choice(sim.room_to_aps.get(r_to, ["AP_R102"]))
-        t0 = now_ts - rng.randint(180, 340)
-        t_leave = now_ts + 8 + k * 38 + rng.randint(0, 12)
+        t0 = now_ts + 12 + k * 14 + rng.randint(0, 6)
+        t_leave = t0 + rng.randint(35, 90)
         t_arrive = t_leave + rng.randint(6, 10)
-        t_end = t_arrive + rng.randint(300, 900)
+        t_end = t_arrive + rng.randint(360, 900)
         base_rssi = float(np_rng.normal(-56.0, 2.8))
 
         t = t0
         while t < t_leave:
-            ev = {
-                "ts": t,
-                "mac": mac,
-                "device_id": dev_id,
-                "ap_id": ap_from,
-                "event_type": "connect" if t == t0 else "heartbeat",
-                "rssi": int(np.clip(base_rssi + np_rng.normal(0, 1.5), -90, -35)),
-            }
-            (warmup_events if t <= now_ts else stream_events).append(ev)
+            stream_events.append(
+                {
+                    "ts": t,
+                    "mac": mac,
+                    "device_id": dev_id,
+                    "ap_id": ap_from,
+                    "event_type": "connect" if t == t0 else "heartbeat",
+                    "rssi": int(np.clip(base_rssi + np_rng.normal(0, 1.5), -90, -35)),
+                }
+            )
             t += 10
 
         stream_events.append(
@@ -290,7 +357,6 @@ def _build_realtime_stream(
             }
         )
 
-    warmup_events.sort(key=lambda e: e["ts"])
     stream_events.sort(key=lambda e: e["ts"])
     return warmup_events, stream_events, truth
 
@@ -325,6 +391,8 @@ async def _run_live_simulation(
         real_interval = max(0.2, chunk_sim_sec / max(1.0, speed))
 
     db.reset()
+    with _snapshot_sync_lock:
+        _snapshot_cache.clear()
     db.insert_truth(all_truth)
     if warmup_events:
         db.insert_events(warmup_events)
@@ -406,6 +474,16 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def disable_ui_cache(request: Any, call_next: Any) -> Any:
+    """Prevent stale browser caching of HTML/JS/CSS across live upgrades."""
+    response = await call_next(request)
+    path = request.url.path
+    if path in ("/", "/movement") or path.endswith((".html", ".js", ".css")):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
+
 @app.post("/events")
 def post_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     """Ingest a batch of raw Wi-Fi telemetry events.
@@ -424,7 +502,7 @@ def get_rooms() -> list[dict[str, Any]]:
 
 
 @app.get("/snapshot")
-def get_snapshot(
+async def get_snapshot(
     at: int | None = Query(
         None, description="Epoch timestamp. Defaults to latest event in DB (Now)."
     ),
@@ -437,7 +515,7 @@ def get_snapshot(
 ) -> dict[str, Any]:
     """Compute instantaneous room occupancy metrics across all campus spaces."""
     min_seconds = int(min_minutes * 60)
-    room_counts, scored_visits, effective_ts = snapshot(
+    room_counts, scored_visits, effective_ts = await get_or_refresh_snapshot(
         as_of_ts=at,
         threshold=threshold,
         min_seconds=min_seconds,
@@ -453,7 +531,7 @@ def get_snapshot(
 
 
 @app.get("/rooms/{room_id}")
-def get_room_details(
+async def get_room_details(
     room_id: str,
     at: int | None = Query(
         None, description="Epoch timestamp. Defaults to latest event in DB (Now)."
@@ -467,7 +545,7 @@ def get_room_details(
 ) -> dict[str, Any]:
     """Retrieve detailed scored visits and component scores for a specific room or ALL rooms."""
     min_seconds = int(min_minutes * 60)
-    _, scored_visits, effective_ts = snapshot(
+    _, scored_visits, effective_ts = await get_or_refresh_snapshot(
         as_of_ts=at,
         threshold=threshold,
         min_seconds=min_seconds,
@@ -531,8 +609,12 @@ async def websocket_live_stream(
 
     await websocket.accept()
     min_seconds = int(min_minutes * 60)
+    last_reset_seq = _db_reset_seq
     try:
         while True:
+            reset_triggered = _db_reset_seq != last_reset_seq
+            if reset_triggered:
+                last_reset_seq = _db_reset_seq
             if _live_sim_state["running"] and _live_sim_state.get("realtime"):
                 latest_ts = int(time.time())
             else:
@@ -554,14 +636,19 @@ async def websocket_live_stream(
                     for _, r in rooms_df.iterrows()
                 ]
                 payload = {
+                    "type": "reset" if reset_triggered else "snapshot",
                     "as_of_ts": None,
                     "rooms": empty_rooms,
                     "visits": [],
                     "sim_running": _live_sim_state["running"],
+                    "reset_seq": last_reset_seq,
                 }
             else:
-                room_counts, scored_visits, effective_ts = await asyncio.to_thread(
-                    snapshot,
+                (
+                    room_counts,
+                    scored_visits,
+                    effective_ts,
+                ) = await get_or_refresh_snapshot(
                     as_of_ts=latest_ts,
                     threshold=threshold,
                     min_seconds=min_seconds,
@@ -572,10 +659,12 @@ async def websocket_live_stream(
                     else []
                 )
                 payload = {
+                    "type": "reset" if reset_triggered else "snapshot",
                     "as_of_ts": effective_ts,
                     "rooms": room_counts,
                     "visits": visits_list,
                     "sim_running": _live_sim_state["running"],
+                    "reset_seq": last_reset_seq,
                 }
             await websocket.send_json(payload)
             await asyncio.sleep(1.0 if _live_sim_state["running"] else 2.0)
@@ -590,7 +679,9 @@ async def post_simulate() -> dict[str, Any]:
 
     await _stop_live_simulation()
     simulator = WiFiDaySimulator(seed=42)
-    summary = simulator.run()
+    summary = await asyncio.to_thread(simulator.run)
+    with _snapshot_sync_lock:
+        _snapshot_cache.clear()
     return {"status": "ok", "summary": summary}
 
 
@@ -621,16 +712,28 @@ async def post_simulate_stop() -> dict[str, Any]:
 
 @app.get("/simulate/status")
 def get_simulate_status() -> dict[str, Any]:
-    """Return current live simulation streaming status."""
-    return dict(_live_sim_state)
+    """Return current live simulation streaming status and DB reset sequence."""
+    return {
+        **dict(_live_sim_state),
+        "reset_seq": _db_reset_seq,
+        "has_events": get_latest_event_timestamp() is not None,
+    }
 
 
 @app.post("/reset")
 async def post_reset() -> dict[str, Any]:
     """Clear all events and truth tables in the database."""
+    global _db_reset_seq
     await _stop_live_simulation()
     db.reset()
-    return {"status": "ok", "message": "Database reset successfully"}
+    with _snapshot_sync_lock:
+        _snapshot_cache.clear()
+    _db_reset_seq += 1
+    return {
+        "status": "ok",
+        "message": "Database reset successfully",
+        "reset_seq": _db_reset_seq,
+    }
 
 
 def _load_ap_room_names() -> tuple[dict[str, str], dict[str, str]]:
@@ -703,34 +806,128 @@ def get_movement_page() -> FileResponse:
     )
 
 
-def _compute_occupancy_with_visits(
-    at: int | None = None,
-    threshold: float = config.CONF_THRESHOLD,
-    min_minutes: float = config.MIN_PRESENT_SEC / 60.0,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Compute normalized occupancy list and scored visits list in a single snapshot pass."""
-    eval_ts = at if at is not None else get_latest_event_timestamp()
-    if eval_ts is None:
-        rooms_df = db.load_rooms()
-        empty_occ = [
-            {
-                "zone": str(r["name"]),
-                "room_id": str(r["room_id"]),
-                "current": 0,
-                "seen": 0,
-                "filtered": 0,
-                "capacity": int(r["capacity"]),
-            }
-            for _, r in rooms_df.iterrows()
-        ]
-        return empty_occ, []
-    room_counts, scored_visits, _ = snapshot(
-        as_of_ts=eval_ts,
-        threshold=threshold,
-        min_seconds=int(min_minutes * 60),
+def _run_ap_mapping_payload(
+    model: str = "kmeans",
+    seed: int = 42,
+    include_ambiguous: bool = False,
+    regenerate: bool = False,
+) -> dict[str, Any]:
+    """Run synthetic AP-to-room clustering without reading ground-truth features."""
+    import json
+
+    import pandas as pd
+
+    from presence.mapping import (
+        evaluate_ap_mapping,
+        generate_synthetic_dataset,
+        run_comparators,
     )
+
+    syn_dir = config.SYNTHETIC_DIR
+    cfg_file = syn_dir / "simulation_config.json"
+    need_gen = regenerate or not (syn_dir / "wifi_sessions.csv").exists()
+    if not need_gen and cfg_file.exists():
+        cur_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        if (
+            cur_cfg.get("seed") != seed
+            or bool(cur_cfg.get("include_ambiguous_overlap")) != include_ambiguous
+        ):
+            need_gen = True
+    if need_gen:
+        generate_synthetic_dataset(
+            output_dir=syn_dir,
+            seed=seed,
+            include_ambiguous_overlap=include_ambiguous,
+        )
+
+    eval_res = evaluate_ap_mapping(
+        synthetic_dir=syn_dir,
+        model_name=model,
+        seed=seed,
+        save_csv=True,
+    )
+    comps = run_comparators(synthetic_dir=syn_dir, seed=seed)
+    ap_inv = pd.read_csv(syn_dir / "ap_inventory.csv").to_dict(orient="records")
+    cols = [
+        "class_id",
+        "room_id",
+        "ap_id",
+        "start_time",
+        "end_time",
+        "n_en",
+        "n_tot",
+        "frac_class",
+        "class_frac",
+        "cluster_label",
+        "mapping_status",
+        "mapping_confidence",
+        "model_name",
+        "is_corridor_ap",
+        "is_adjacent_lab",
+    ]
+    mappings_df = eval_res["mappings"]
+    records = (
+        mappings_df[[c for c in cols if c in mappings_df.columns]].to_dict(
+            orient="records"
+        )
+        if not mappings_df.empty
+        else []
+    )
+    return {
+        "source_dataset": config.SYNTHETIC_DATA_SOURCE,
+        "disclaimer": config.SYNTHETIC_DISCLAIMER,
+        "model": model,
+        "seed": seed,
+        "include_ambiguous": include_ambiguous,
+        "overall": eval_res["overall"],
+        "corridor_ap": eval_res["corridor_ap"],
+        "adjacent_labs": eval_res["adjacent_labs"],
+        "ambiguous_count": eval_res["ambiguous_count"],
+        "comparators": comps,
+        "ap_inventory": ap_inv,
+        "mappings": records,
+    }
+
+
+@app.get("/api/ap-mapping")
+async def get_api_ap_mapping(
+    model: str = Query("kmeans", pattern="^(kmeans|agglomerative|gmm)$"),
+    seed: int = Query(42, ge=1, le=99999),
+    include_ambiguous: bool = Query(False),
+) -> dict[str, Any]:
+    """Return synthetic AP-to-room clustering mappings and comparator metrics."""
+    return await asyncio.to_thread(
+        _run_ap_mapping_payload,
+        model=model,
+        seed=seed,
+        include_ambiguous=include_ambiguous,
+        regenerate=False,
+    )
+
+
+@app.post("/api/ap-mapping/run")
+async def post_api_ap_mapping_run(
+    model: str = Query("kmeans", pattern="^(kmeans|agglomerative|gmm)$"),
+    seed: int = Query(42, ge=1, le=99999),
+    include_ambiguous: bool = Query(False),
+) -> dict[str, Any]:
+    """Regenerate synthetic session scenario and re-run AP-to-room clustering."""
+    return await asyncio.to_thread(
+        _run_ap_mapping_payload,
+        model=model,
+        seed=seed,
+        include_ambiguous=include_ambiguous,
+        regenerate=True,
+    )
+
+
+def _format_occupancy_payload(
+    room_counts: list[dict[str, Any]],
+    scored_visits: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Format snapshot room counts and visits into API occupancy and visit payloads."""
     filtered_by_room: dict[str, int] = {}
-    if not scored_visits.empty:
+    if scored_visits is not None and not scored_visits.empty:
         noise_df = scored_visits[~scored_visits["present"]]
         for r_id, grp in noise_df.groupby("room_id"):
             filtered_by_room[str(r_id)] = len(grp)
@@ -746,9 +943,60 @@ def _compute_occupancy_with_visits(
         for r in room_counts
     ]
     visits_list = (
-        scored_visits.to_dict(orient="records") if not scored_visits.empty else []
+        scored_visits.to_dict(orient="records")
+        if scored_visits is not None and not scored_visits.empty
+        else []
     )
     return occ, visits_list
+
+
+def _compute_occupancy_with_visits(
+    at: int | None = None,
+    threshold: float = config.CONF_THRESHOLD,
+    min_minutes: float = config.MIN_PRESENT_SEC / 60.0,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Compute normalized occupancy list and scored visits list via cached snapshot."""
+    eval_ts = at if at is not None else get_latest_event_timestamp()
+    if eval_ts is None:
+        rooms_df = db.load_rooms()
+        empty_occ = [
+            {
+                "zone": str(r["name"]),
+                "room_id": str(r["room_id"]),
+                "current": 0,
+                "seen": 0,
+                "filtered": 0,
+                "capacity": int(r["capacity"]),
+            }
+            for _, r in rooms_df.iterrows()
+        ]
+        return empty_occ, []
+    room_counts, scored_visits, _ = _cached_snapshot(
+        as_of_ts=eval_ts,
+        threshold=threshold,
+        min_seconds=int(min_minutes * 60),
+    )
+    return _format_occupancy_payload(room_counts, scored_visits)
+
+
+async def _get_occupancy_with_visits_async(
+    at: int | None = None,
+    threshold: float = config.CONF_THRESHOLD,
+    min_minutes: float = config.MIN_PRESENT_SEC / 60.0,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Compute normalized occupancy list asynchronously using single-flight cache."""
+    db_ver = await asyncio.to_thread(_get_events_version)
+    eval_ts = at if at is not None else db_ver[2]
+    if eval_ts is None:
+        return await asyncio.to_thread(
+            _compute_occupancy_with_visits, None, threshold, min_minutes
+        )
+    room_counts, scored_visits, _ = await get_or_refresh_snapshot(
+        as_of_ts=eval_ts,
+        threshold=threshold,
+        min_seconds=int(min_minutes * 60),
+    )
+    return _format_occupancy_payload(room_counts, scored_visits)
 
 
 def _compute_api_occupancy(
@@ -764,13 +1012,16 @@ def _compute_api_occupancy(
 
 
 @app.get("/api/occupancy")
-def get_api_occupancy(
+async def get_api_occupancy(
     at: int | None = Query(None, description="Optional epoch timestamp."),
     threshold: float = Query(config.CONF_THRESHOLD),
     min_minutes: float = Query(config.MIN_PRESENT_SEC / 60.0),
 ) -> list[dict[str, Any]]:
     """Return normalized occupancy list [{zone, room_id, current, seen, capacity}]."""
-    return _compute_api_occupancy(at=at, threshold=threshold, min_minutes=min_minutes)
+    occ, _ = await _get_occupancy_with_visits_async(
+        at=at, threshold=threshold, min_minutes=min_minutes
+    )
+    return occ
 
 
 @app.get("/api/movement/history")
@@ -824,18 +1075,24 @@ async def websocket_movement_events(websocket: WebSocket) -> None:
                 device_last_ap[str(dev_id)] = str(ap_id)
 
     last_occ_push = 0.0
+    last_reset_seq = _db_reset_seq
     try:
         while True:
+            reset_triggered = _db_reset_seq != last_reset_seq
+            if reset_triggered:
+                last_reset_seq = _db_reset_seq
             with db.get_connection() as conn:
                 max_id_row = conn.execute(
                     "SELECT COALESCE(MAX(rowid), 0) FROM events"
                 ).fetchone()
                 cur_max_id = int(max_id_row[0]) if max_id_row else 0
-                if cur_max_id < last_rowid:
+                if reset_triggered or cur_max_id < last_rowid:
                     last_rowid = 0
                     device_last_zone.clear()
                     device_last_ap.clear()
-                    await websocket.send_json({"type": "reset"})
+                    await websocket.send_json(
+                        {"type": "reset", "reset_seq": last_reset_seq}
+                    )
                 new_rows = conn.execute(
                     "SELECT rowid, ts, device_id, ap_id, event_type FROM events WHERE rowid > ? ORDER BY rowid ASC LIMIT 200",
                     (last_rowid,),
@@ -863,14 +1120,13 @@ async def websocket_movement_events(websocket: WebSocket) -> None:
                     if (_live_sim_state["running"] and _live_sim_state.get("realtime"))
                     else get_latest_event_timestamp()
                 )
-                occ, visits_list = await asyncio.to_thread(
-                    _compute_occupancy_with_visits, eval_ts
-                )
+                occ, visits_list = await _get_occupancy_with_visits_async(eval_ts)
                 await websocket.send_json(
                     {
                         "type": "occupancy",
                         "ts": eval_ts,
                         "sim_running": _live_sim_state["running"],
+                        "reset_seq": last_reset_seq,
                         "rooms": occ,
                         "visits": visits_list,
                     }

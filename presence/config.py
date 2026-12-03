@@ -59,5 +59,24 @@ DBSCAN_MIN_SAMPLES = 5
 # Path to SQLite database file
 DB_PATH = Path(os.getenv("PRESENCE_DB_PATH", str(DATA_DIR / "presence.db")))
 
-# Salt for hashing MAC addresses and SSIDs (dev default provided for local testing)
-SALT = os.getenv("PRESENCE_SALT", "DEV_DEFAULT_SALT_DO_NOT_USE_IN_PRODUCTION_presence_2026")
+# Pseudonymization scope, model version, and key management (never store secrets in SQLite)
+MODEL_VERSION = "1.0-heuristic"
+CAMPUS_SCOPE = os.getenv("PRESENCE_CAMPUS_SCOPE", "campus-main")
+HMAC_ROTATION_POLICY = os.getenv("PRESENCE_HMAC_ROTATION", "pilot")
+DEV_FALLBACK_HMAC_KEY_HEX = "0f" * 32
+HMAC_MASTER_KEY_HEX = os.getenv("DEVICE_HMAC_MASTER_KEY_HEX", "")
+SALT = os.getenv(
+    "PRESENCE_SALT", "DEV_DEFAULT_SALT_DO_NOT_USE_IN_PRODUCTION_presence_2026"
+)
+
+# Synthetic AP-to-room clustering settings (Mohottige et al., IEEE Sensors J. 2022)
+SYNTHETIC_DIR = DATA_DIR / "synthetic"
+AP_MAPPING_AMBIGUITY_MARGIN = 0.08
+AP_MAPPING_MIN_FRAC_CLASS = 0.12
+AP_MAPPING_MIN_CLASS_FRAC = 0.10
+GMM_AMBIGUOUS_LOW = 0.35
+GMM_AMBIGUOUS_HIGH = 0.65
+SYNTHETIC_DATA_SOURCE = "SYNTHETIC"
+SYNTHETIC_DISCLAIMER = (
+    "Synthetic prototype only: college institutional Wi-Fi logs were not provided."
+)

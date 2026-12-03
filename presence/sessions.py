@@ -80,18 +80,20 @@ def build_sessions(
                 if event_type == "disconnect":
                     # Instant single-event disconnect session
                     room_id = ap_to_room.get(current_ap, "UNKNOWN")
-                    session_records.append({
-                        "device_id": str(device_id),
-                        "ap_id": current_ap,
-                        "room_id": room_id,
-                        "start_ts": ts,
-                        "end_ts": ts,
-                        "duration_sec": 0,
-                        "n_events": 1,
-                        "rssi_mean": float(rssi),
-                        "rssi_std": 0.0,
-                        "closed": True,
-                    })
+                    session_records.append(
+                        {
+                            "device_id": str(device_id),
+                            "ap_id": current_ap,
+                            "room_id": room_id,
+                            "start_ts": ts,
+                            "end_ts": ts,
+                            "duration_sec": 0,
+                            "n_events": 1,
+                            "rssi_mean": float(rssi),
+                            "rssi_std": 0.0,
+                            "closed": True,
+                        }
+                    )
                     current_session_events = []
                     current_ap = None
                 continue
@@ -101,25 +103,33 @@ def build_sessions(
             gap = ts - prev_ts
 
             # Check if previous session must close (due to timeout, AP change, or explicit connect)
-            if gap > session_timeout_sec or ap_id != current_ap or event_type == "connect":
+            if (
+                gap > session_timeout_sec
+                or ap_id != current_ap
+                or event_type == "connect"
+            ):
                 # Close previous session
                 s_start = int(current_session_events[0]["ts"])
                 s_end = int(current_session_events[-1]["ts"])
                 rssis = [int(e["rssi"]) for e in current_session_events]
                 room_id = ap_to_room.get(current_ap, "UNKNOWN")
 
-                session_records.append({
-                    "device_id": str(device_id),
-                    "ap_id": current_ap,
-                    "room_id": room_id,
-                    "start_ts": s_start,
-                    "end_ts": s_end,
-                    "duration_sec": s_end - s_start,
-                    "n_events": len(current_session_events),
-                    "rssi_mean": float(np.mean(rssis)),
-                    "rssi_std": float(np.std(rssis, ddof=1)) if len(rssis) > 1 else 0.0,
-                    "closed": True,
-                })
+                session_records.append(
+                    {
+                        "device_id": str(device_id),
+                        "ap_id": current_ap,
+                        "room_id": room_id,
+                        "start_ts": s_start,
+                        "end_ts": s_end,
+                        "duration_sec": s_end - s_start,
+                        "n_events": len(current_session_events),
+                        "rssi_mean": float(np.mean(rssis)),
+                        "rssi_std": float(np.std(rssis, ddof=1))
+                        if len(rssis) > 1
+                        else 0.0,
+                        "closed": True,
+                    }
+                )
 
                 current_session_events = [event]
                 current_ap = ap_id
@@ -127,18 +137,20 @@ def build_sessions(
                 if event_type == "disconnect":
                     # Single-event disconnect session
                     room_id = ap_to_room.get(current_ap, "UNKNOWN")
-                    session_records.append({
-                        "device_id": str(device_id),
-                        "ap_id": current_ap,
-                        "room_id": room_id,
-                        "start_ts": ts,
-                        "end_ts": ts,
-                        "duration_sec": 0,
-                        "n_events": 1,
-                        "rssi_mean": float(rssi),
-                        "rssi_std": 0.0,
-                        "closed": True,
-                    })
+                    session_records.append(
+                        {
+                            "device_id": str(device_id),
+                            "ap_id": current_ap,
+                            "room_id": room_id,
+                            "start_ts": ts,
+                            "end_ts": ts,
+                            "duration_sec": 0,
+                            "n_events": 1,
+                            "rssi_mean": float(rssi),
+                            "rssi_std": 0.0,
+                            "closed": True,
+                        }
+                    )
                     current_session_events = []
                     current_ap = None
             else:
@@ -150,18 +162,22 @@ def build_sessions(
                     rssis = [int(e["rssi"]) for e in current_session_events]
                     room_id = ap_to_room.get(current_ap, "UNKNOWN")
 
-                    session_records.append({
-                        "device_id": str(device_id),
-                        "ap_id": current_ap,
-                        "room_id": room_id,
-                        "start_ts": s_start,
-                        "end_ts": s_end,
-                        "duration_sec": s_end - s_start,
-                        "n_events": len(current_session_events),
-                        "rssi_mean": float(np.mean(rssis)),
-                        "rssi_std": float(np.std(rssis, ddof=1)) if len(rssis) > 1 else 0.0,
-                        "closed": True,
-                    })
+                    session_records.append(
+                        {
+                            "device_id": str(device_id),
+                            "ap_id": current_ap,
+                            "room_id": room_id,
+                            "start_ts": s_start,
+                            "end_ts": s_end,
+                            "duration_sec": s_end - s_start,
+                            "n_events": len(current_session_events),
+                            "rssi_mean": float(np.mean(rssis)),
+                            "rssi_std": float(np.std(rssis, ddof=1))
+                            if len(rssis) > 1
+                            else 0.0,
+                            "closed": True,
+                        }
+                    )
                     current_session_events = []
                     current_ap = None
 
@@ -175,18 +191,20 @@ def build_sessions(
             # If the gap between the last event and as_of_ts exceeds timeout, it's closed
             is_closed = (as_of_ts - s_end) > session_timeout_sec
 
-            session_records.append({
-                "device_id": str(device_id),
-                "ap_id": current_ap,
-                "room_id": room_id,
-                "start_ts": s_start,
-                "end_ts": s_end,
-                "duration_sec": s_end - s_start,
-                "n_events": len(current_session_events),
-                "rssi_mean": float(np.mean(rssis)),
-                "rssi_std": float(np.std(rssis, ddof=1)) if len(rssis) > 1 else 0.0,
-                "closed": is_closed,
-            })
+            session_records.append(
+                {
+                    "device_id": str(device_id),
+                    "ap_id": current_ap,
+                    "room_id": room_id,
+                    "start_ts": s_start,
+                    "end_ts": s_end,
+                    "duration_sec": s_end - s_start,
+                    "n_events": len(current_session_events),
+                    "rssi_mean": float(np.mean(rssis)),
+                    "rssi_std": float(np.std(rssis, ddof=1)) if len(rssis) > 1 else 0.0,
+                    "closed": is_closed,
+                }
+            )
 
     if not session_records:
         return pd.DataFrame(columns=columns)
@@ -240,12 +258,20 @@ def build_visits(
         return pd.DataFrame(columns=columns)
 
     # Compute clipped start, end, and duration for each session within the window
-    valid_sessions["clipped_start"] = valid_sessions["start_ts"].clip(lower=window_start, upper=as_of_ts)
-    valid_sessions["clipped_end"] = valid_sessions["end_ts"].clip(lower=window_start, upper=as_of_ts)
-    valid_sessions["clipped_duration"] = (valid_sessions["clipped_end"] - valid_sessions["clipped_start"]).clip(lower=0)
+    valid_sessions["clipped_start"] = valid_sessions["start_ts"].clip(
+        lower=window_start, upper=as_of_ts
+    )
+    valid_sessions["clipped_end"] = valid_sessions["end_ts"].clip(
+        lower=window_start, upper=as_of_ts
+    )
+    valid_sessions["clipped_duration"] = (
+        valid_sessions["clipped_end"] - valid_sessions["clipped_start"]
+    ).clip(lower=0)
 
     # Compute total connected time per device within the window across all rooms
-    total_device_duration = valid_sessions.groupby("device_id")["clipped_duration"].sum().to_dict()
+    total_device_duration = (
+        valid_sessions.groupby("device_id")["clipped_duration"].sum().to_dict()
+    )
 
     visit_records: List[Dict[str, Union[str, int, float, bool]]] = []
 
@@ -257,10 +283,18 @@ def build_visits(
         # Weighted RSSI mean and pooled standard deviation
         total_n = int(group["n_events"].sum())
         if total_n > 0:
-            weighted_rssi_mean = float(np.sum(group["rssi_mean"] * group["n_events"]) / total_n)
+            weighted_rssi_mean = float(
+                np.sum(group["rssi_mean"] * group["n_events"]) / total_n
+            )
 
             # Pooled variance: sum(n_i * (std_i^2 + (mean_i - pooled_mean)^2)) / total_n
-            variance_sum = np.sum(group["n_events"] * (group["rssi_std"] ** 2 + (group["rssi_mean"] - weighted_rssi_mean) ** 2))
+            variance_sum = np.sum(
+                group["n_events"]
+                * (
+                    group["rssi_std"] ** 2
+                    + (group["rssi_mean"] - weighted_rssi_mean) ** 2
+                )
+            )
             pooled_std = float(math.sqrt(max(0.0, variance_sum / total_n)))
         else:
             weighted_rssi_mean = 0.0
@@ -271,22 +305,28 @@ def build_visits(
             room_share = float(room_duration / dev_total_dur)
         else:
             # If all clipped durations are 0 (e.g. single instantaneous events), distribute equally among visited rooms
-            rooms_for_device = len(valid_sessions[valid_sessions["device_id"] == device_id]["room_id"].unique())
+            rooms_for_device = len(
+                valid_sessions[valid_sessions["device_id"] == device_id][
+                    "room_id"
+                ].unique()
+            )
             room_share = 1.0 / max(1, rooms_for_device)
 
         is_active = bool((as_of_ts - last_seen) <= session_timeout_sec)
 
-        visit_records.append({
-            "device_id": str(device_id),
-            "room_id": str(room_id),
-            "first_seen": first_seen,
-            "last_seen": last_seen,
-            "duration_sec": room_duration,
-            "rssi_mean": weighted_rssi_mean,
-            "rssi_std": pooled_std,
-            "room_share": room_share,
-            "active": is_active,
-        })
+        visit_records.append(
+            {
+                "device_id": str(device_id),
+                "room_id": str(room_id),
+                "first_seen": first_seen,
+                "last_seen": last_seen,
+                "duration_sec": room_duration,
+                "rssi_mean": weighted_rssi_mean,
+                "rssi_std": pooled_std,
+                "room_share": room_share,
+                "active": is_active,
+            }
+        )
 
     df_visits = pd.DataFrame(visit_records)
     return df_visits[columns]

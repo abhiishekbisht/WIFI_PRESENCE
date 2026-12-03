@@ -12,6 +12,18 @@
 
 import { ZONES } from "../scene/campusScene.js";
 
+export const ROOM_INVENTORY = Object.freeze({
+    desks: 165,
+    seats: 305,
+    backrests: 265,
+    monitors: 40,
+});
+export const TOTAL_COMPONENT_INSTANCES =
+    ROOM_INVENTORY.desks +
+    ROOM_INVENTORY.seats +
+    ROOM_INVENTORY.backrests +
+    ROOM_INVENTORY.monitors;
+
 const EMPTY_COLOR_HEX = 0xcbd5e1;
 const OCCUPIED_COLOR_HEX = 0x16a34a;
 
@@ -265,9 +277,16 @@ export function buildCampusSeating(scene, addBox) {
         }
     }
 
+    const builtTotal = allDesks.length + allChairs.length + allBacks.length + allMonitors.length;
+    if (builtTotal !== TOTAL_COMPONENT_INSTANCES) {
+        console.warn(`Seating inventory mismatch: built=${builtTotal}, expected=${TOTAL_COMPONENT_INSTANCES}`);
+    }
+
     return {
         seatsByZone,
         totalSeats: allChairs.length,
+        inventory: ROOM_INVENTORY,
+        totalComponents: builtTotal,
         setSeatOccupied,
     };
 }

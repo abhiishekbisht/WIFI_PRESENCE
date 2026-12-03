@@ -49,11 +49,16 @@ export function createAgentManager(scene, seating) {
     const capBotGeo = new T.SphereGeometry(0.19, 10, 8);
     const headGeo = new T.SphereGeometry(0.15, 10, 8);
 
+    // Illustrative collision-free seat assignment: deterministic hash probe across unoccupied seats only.
     function pickDeterministicSeat(zi, studentId) {
-        const free = seating.seatsByZone[zi].filter((s) => !s.occ);
-        if (!free.length) return null;
-        const idx = hashStudent(studentId) % free.length;
-        return free[idx];
+        const roomSeats = seating.seatsByZone[zi] || [];
+        if (!roomSeats.length) return null;
+        const start = hashStudent(studentId) % roomSeats.length;
+        for (let offset = 0; offset < roomSeats.length; offset += 1) {
+            const candidate = roomSeats[(start + offset) % roomSeats.length];
+            if (!candidate.occ) return candidate;
+        }
+        return null;
     }
 
     function createAvatar(studentId) {
@@ -340,11 +345,15 @@ export function createAgentManager(scene, seating) {
         stu.path = [{ x: fromLeft ? 41.2 : 0.8, y: 0, z: laneZ }];
     }
 
-    function reconcileOccupancy(rooms) {
+    function reconcileOccupancy(rooms, visits = []) {
         rooms.forEach((rm) => {
             const zi = ZONES.findIndex((z) => z.id === rm.room_id || z.name === rm.zone);
             if (zi < 0) return;
             const target = Math.min(ZONES[zi].cap, Math.max(0, rm.current || 0));
+            const activeInRoom = Array.isArray(visits)
+                ? visits.filter((v) => v.room_id === rm.room_id && v.active).length
+                : 0;
+            const keepTarget = Math.min(ZONES[zi].cap, Math.max(target, activeInRoom));
             const assigned = students.filter(
                 (s) => s.seat && s.seat.zi === zi && s.state !== AGENT_STATE.EXITED && !s.willExit
             );
@@ -352,8 +361,8 @@ export function createAgentManager(scene, seating) {
             if (assigned.length < target) {
                 const diff = target - assigned.length;
                 for (let i = 0; i < diff; i++) {
-                    if (diff > 6) {
-                        // Seat large initial deltas directly so 3D matches 2D immediately
+                    if (diff > 14 && i < diff - 8) {
+                        // Seat initial bulk directly while letting up to 8-14 walk in through doors
                         const sid = `S-${seqId++}`;
                         const seat = pickDeterministicSeat(zi, sid);
                         if (!seat) break;
@@ -370,8 +379,8 @@ export function createAgentManager(scene, seating) {
                         spawnAtDoor(zi);
                     }
                 }
-            } else if (assigned.length > target) {
-                const diff = assigned.length - target;
+            } else if (assigned.length > keepTarget) {
+                const diff = assigned.length - keepTarget;
                 const seated = assigned.filter((s) => s.state === AGENT_STATE.STAYING);
                 for (let i = 0; i < diff && i < seated.length; i++) {
                     sendToExit(seated[i]);

@@ -7,7 +7,7 @@
 const state = {
     mode: "live", // "live" | "replay"
     isPlaying: false,
-    speed: 60,
+    speed: 360,
     currentTime: null,
     minTime: null,
     maxTime: null,
@@ -20,6 +20,7 @@ const state = {
     timeseriesData: [],
     searchQuery: "",
     filterStatus: "all", // "all" | "present" | "filtered"
+    densityLayer: "all", // "all" | "core" | "pending" | "noise"
     ws: null,
     chart: null,
     playInterval: null,
@@ -27,8 +28,60 @@ const state = {
     lastTimeseriesFetch: 0,
     simRunning: false,
     lastLiveTs: null,
+    lastResetSeq: null,
     roomHistory: {}, // { ALL: [{ts, present, seen}], R101: [...], ... }
+    snapshotAbort: null,
+    timeseriesAbort: null,
+    visitsAbort: null,
 };
+
+const dbSyncChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("synopsis_db_sync") : null;
+function emitDbSync(type) {
+    const msg = { type, source: "2d", ts: Date.now() };
+    if (dbSyncChannel) dbSyncChannel.postMessage(msg);
+    try {
+        localStorage.setItem("synopsis_db_sync", JSON.stringify(msg));
+    } catch (_) { }
+}
+
+function saveReplayState(active) {
+    try {
+        if (!active || state.minTime === null || state.maxTime === null) {
+            localStorage.removeItem("synopsis_replay_state");
+            return;
+        }
+        localStorage.setItem(
+            "synopsis_replay_state",
+            JSON.stringify({
+                active: true,
+                playing: Boolean(state.isPlaying),
+                currentTs: state.currentTime,
+                minTs: state.minTime,
+                maxTs: state.maxTime,
+                speed: state.speed,
+                updatedAt: Date.now(),
+            })
+        );
+    } catch (_) { }
+}
+
+function readProjectedReplayState() {
+    try {
+        const raw = localStorage.getItem("synopsis_replay_state");
+        if (!raw) return null;
+        const st = JSON.parse(raw);
+        if (!st || !st.active || st.minTs == null || st.maxTs == null || st.maxTs <= st.minTs) return null;
+        let ts = Number(st.currentTs ?? st.minTs);
+        if (st.playing && st.updatedAt) {
+            const elapsedSec = Math.max(0, (Date.now() - st.updatedAt) / 1000);
+            const span = st.maxTs - st.minTs;
+            ts = st.minTs + (((ts - st.minTs) + Math.round(elapsedSec * (st.speed || 360))) % (span + 1));
+        }
+        return { ...st, currentTs: ts };
+    } catch (_) {
+        return null;
+    }
+}
 
 // Room mapping for fast name lookup
 const roomNameMap = {
@@ -48,6 +101,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     initControls();
     initMobileTabs();
     await loadRooms();
+    initDensityControls();
     try {
         const stResp = await fetch("/simulate/status");
         if (stResp.ok) {
@@ -61,6 +115,26 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     if (!state.simRunning) {
         await fetchTimeseries();
+        const savedReplay = readProjectedReplayState();
+        if (savedReplay && state.minTime !== null) {
+            state.speed = savedReplay.speed || 360;
+            const speedSel = document.getElementById("select-speed");
+            if (speedSel) speedSel.value = String(state.speed);
+            setMode("replay");
+            state.currentTime = Math.max(state.minTime, Math.min(state.maxTime, savedReplay.currentTs));
+            setupScrubber(state.minTime, state.maxTime);
+            updateTimeDisplays(state.currentTime);
+            renderTimeseriesChart(state.timeseriesData);
+            await fetchSnapshot(state.currentTime);
+            if (savedReplay.playing) {
+                state.isPlaying = true;
+                const playBtn = document.getElementById("btn-play-pause");
+                if (playBtn) playBtn.textContent = "⏸";
+                saveReplayState(true);
+                startPlayLoop();
+            }
+            return;
+        }
     }
     initWebSocket();
 });
@@ -124,6 +198,9 @@ function updateStatusBadge(type, text) {
 // Snapshot & Data Fetching
 // =============================================================================
 async function fetchSnapshot(asOfTs = null) {
+    if (state.snapshotAbort) state.snapshotAbort.abort();
+    state.snapshotAbort = new AbortController();
+    const { signal } = state.snapshotAbort;
     const params = new URLSearchParams({
         threshold: state.threshold,
         min_minutes: state.minMinutes,
@@ -131,11 +208,13 @@ async function fetchSnapshot(asOfTs = null) {
     if (asOfTs !== null) params.set("at", asOfTs);
 
     try {
-        const resp = await fetch(`/snapshot?${params}`);
+        const resp = await fetch(`/snapshot?${params}`, { signal });
         const data = await resp.json();
         handleSnapshotUpdate(data);
     } catch (e) {
-        console.error("Failed to fetch snapshot:", e);
+        if (e.name !== "AbortError") {
+            console.error("Failed to fetch snapshot:", e);
+        }
     }
 }
 
@@ -170,7 +249,53 @@ function recordRoomHistory(data) {
     data.rooms.forEach((r) => pushPoint(r.room_id, r.present, r.seen));
 }
 
+function applyReset2d(emptyRooms = null) {
+    stopPlayLoop();
+    state.isPlaying = false;
+    saveReplayState(false);
+    const playBtn = document.getElementById("btn-play-pause");
+    if (playBtn) playBtn.textContent = "▶";
+    syncLiveSimButton(false);
+    if (state.mode !== "live") {
+        setMode("live");
+    }
+    state.minTime = null;
+    state.maxTime = null;
+    state.lastLiveTs = null;
+    state.currentTime = null;
+    state.currentVisits = [];
+    state.timeseriesData = [];
+    state.roomHistory = {};
+    if (state.chart) {
+        state.chart.data.labels = [];
+        state.chart.data.datasets[0].data = [];
+        state.chart.data.datasets[1].data = [];
+        state.chart.data.datasets[2].data = [];
+        state.chart.update("none");
+    }
+    const peakEl = document.getElementById("chart-stat-peak");
+    const liveEl = document.getElementById("chart-stat-live");
+    if (peakEl) peakEl.textContent = "0";
+    if (liveEl) liveEl.textContent = "0";
+    document.getElementById("time-display").textContent = "--:--:-- UTC";
+    document.getElementById("scrubber-time-val").textContent = "--:--:-- UTC";
+    const rooms = emptyRooms || state.roomsData.map((r) => ({ ...r, seen: 0, present: 0 }));
+    state.snapshotData = { as_of_ts: null, rooms, visits: [] };
+    updateFloorPlanOccupancy(rooms);
+    renderDensityOverlay([], rooms);
+    updateDetailPanel();
+}
+
 function handleSnapshotUpdate(data) {
+    if (typeof data.reset_seq === "number") {
+        const seqChanged = state.lastResetSeq !== null && data.reset_seq > state.lastResetSeq;
+        state.lastResetSeq = data.reset_seq;
+        if (seqChanged || data.type === "reset") {
+            applyReset2d(data.rooms);
+            return;
+        }
+    }
+
     state.snapshotData = data;
     state.currentTime = data.as_of_ts;
     state.currentVisits = data.visits || [];
@@ -194,12 +319,17 @@ function handleSnapshotUpdate(data) {
     }
 
     if (data.as_of_ts === null || data.as_of_ts === undefined) {
-        state.lastLiveTs = null;
-        document.getElementById("time-display").textContent = "--:--:--";
-        document.getElementById("scrubber-time-val").textContent = "--:--:--";
-        updateFloorPlanOccupancy(data.rooms);
-        renderDensityOverlay([], data.rooms);
-        updateDetailPanel();
+        const hadData = state.lastLiveTs !== null || Object.keys(state.roomHistory).length > 0;
+        if (hadData) {
+            applyReset2d(data.rooms);
+        } else {
+            state.lastLiveTs = null;
+            document.getElementById("time-display").textContent = "--:--:-- UTC";
+            document.getElementById("scrubber-time-val").textContent = "--:--:-- UTC";
+            updateFloorPlanOccupancy(data.rooms);
+            renderDensityOverlay([], data.rooms);
+            updateDetailPanel();
+        }
         return;
     }
 
@@ -227,6 +357,9 @@ function handleSnapshotUpdate(data) {
 }
 
 async function fetchTimeseries() {
+    if (state.timeseriesAbort) state.timeseriesAbort.abort();
+    state.timeseriesAbort = new AbortController();
+    const { signal } = state.timeseriesAbort;
     const params = new URLSearchParams({
         step: state.simRunning ? 15 : 300,
         threshold: state.threshold,
@@ -235,17 +368,22 @@ async function fetchTimeseries() {
     if (state.selectedRoomId) params.set("room_id", state.selectedRoomId);
 
     try {
-        const resp = await fetch(`/timeseries?${params}`);
+        const resp = await fetch(`/timeseries?${params}`, { signal });
         const data = await resp.json();
         state.timeseriesData = data.series || [];
         renderTimeseriesChart(state.timeseriesData);
         state.lastTimeseriesFetch = Date.now();
     } catch (e) {
-        console.error("Failed to fetch timeseries:", e);
+        if (e.name !== "AbortError") {
+            console.error("Failed to fetch timeseries:", e);
+        }
     }
 }
 
 async function fetchRoomVisits(roomId, asOfTs) {
+    if (state.visitsAbort) state.visitsAbort.abort();
+    state.visitsAbort = new AbortController();
+    const { signal } = state.visitsAbort;
     const params = new URLSearchParams({
         threshold: state.threshold,
         min_minutes: state.minMinutes,
@@ -254,12 +392,14 @@ async function fetchRoomVisits(roomId, asOfTs) {
 
     const endpoint = roomId ? `/rooms/${roomId}` : "/rooms/ALL";
     try {
-        const resp = await fetch(`${endpoint}?${params}`);
+        const resp = await fetch(`${endpoint}?${params}`, { signal });
         const data = await resp.json();
         state.currentVisits = data.visits || [];
         renderVisitsTable();
     } catch (e) {
-        console.error(`Failed to fetch visits for ${endpoint}:`, e);
+        if (e.name !== "AbortError") {
+            console.error(`Failed to fetch visits for ${endpoint}:`, e);
+        }
     }
 }
 
@@ -270,10 +410,17 @@ function renderFloorPlan() {
     const svg = document.getElementById("floorplan-svg");
     svg.innerHTML = "";
 
-    state.roomsData.forEach((room) => {
-        const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
-        g.setAttribute("id", `room-group-${room.room_id}`);
+    const roomsLayer = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    roomsLayer.setAttribute("id", "rooms-layer");
 
+    const dotsLayer = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    dotsLayer.setAttribute("id", "density-dots-layer");
+
+    const labelsLayer = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    labelsLayer.setAttribute("id", "labels-layer");
+    labelsLayer.setAttribute("pointer-events", "none");
+
+    state.roomsData.forEach((room) => {
         const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
         rect.setAttribute("id", `room-rect-${room.room_id}`);
         rect.setAttribute("class", "svg-room");
@@ -281,7 +428,7 @@ function renderFloorPlan() {
         rect.setAttribute("y", room.y);
         rect.setAttribute("width", room.w);
         rect.setAttribute("height", room.h);
-        rect.setAttribute("fill", "#dbeafe");
+        rect.setAttribute("fill", "#eff6ff");
         rect.setAttribute("stroke", "#94a3b8");
         rect.setAttribute("stroke-width", "0.4");
         rect.setAttribute("rx", "1.2");
@@ -289,6 +436,7 @@ function renderFloorPlan() {
         rect.addEventListener("click", () => selectRoom(room.room_id));
         rect.addEventListener("mousemove", (e) => showTooltip(e, room));
         rect.addEventListener("mouseleave", hideTooltip);
+        roomsLayer.appendChild(rect);
 
         const textTitle = document.createElementNS("http://www.w3.org/2000/svg", "text");
         textTitle.setAttribute("class", "svg-room-label");
@@ -308,19 +456,53 @@ function renderFloorPlan() {
         textSub.setAttribute("class", "svg-room-sub");
         textSub.setAttribute("x", room.x + room.w / 2);
         textSub.setAttribute("y", room.y + room.h - Math.min(room.h * 0.16, 2.8));
-        textSub.textContent = room.capacity > 0 ? `cap ${room.capacity}` : "transit";
+        textSub.textContent = room.capacity > 0 ? `0 seen / ${room.capacity} cap` : "transit";
 
-        g.appendChild(rect);
-        g.appendChild(textTitle);
-        g.appendChild(textCount);
-        g.appendChild(textSub);
-        svg.appendChild(g);
+        const textPct = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        textPct.setAttribute("id", `room-pct-${room.room_id}`);
+        textPct.setAttribute("class", "svg-room-pct font-mono");
+        textPct.setAttribute("x", room.x + room.w - 1.2);
+        textPct.setAttribute("y", room.y + 2.6);
+        textPct.textContent = room.capacity > 0 ? "0%" : "";
+
+        labelsLayer.appendChild(textTitle);
+        labelsLayer.appendChild(textCount);
+        labelsLayer.appendChild(textSub);
+        labelsLayer.appendChild(textPct);
     });
 
-    const dotsLayer = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    dotsLayer.setAttribute("id", "density-dots-layer");
-    dotsLayer.setAttribute("pointer-events", "none");
+    svg.appendChild(roomsLayer);
     svg.appendChild(dotsLayer);
+    svg.appendChild(labelsLayer);
+}
+
+function setDensityLayerFilter(layerName) {
+    state.densityLayer = state.densityLayer === layerName && layerName !== "all" ? "all" : layerName;
+    document.querySelectorAll("#density-legend .d-dot-item").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.layer === state.densityLayer);
+    });
+    const segCore = document.getElementById("density-seg-core");
+    const segPend = document.getElementById("density-seg-pending");
+    const segNoise = document.getElementById("density-seg-noise");
+    if (segCore) segCore.style.opacity = (state.densityLayer === "all" || state.densityLayer === "core") ? "1" : "0.25";
+    if (segPend) segPend.style.opacity = (state.densityLayer === "all" || state.densityLayer === "pending") ? "1" : "0.25";
+    if (segNoise) segNoise.style.opacity = (state.densityLayer === "all" || state.densityLayer === "noise") ? "1" : "0.25";
+    renderDensityOverlay(state.currentVisits, state.snapshotData?.rooms || []);
+}
+
+function initDensityControls() {
+    document.querySelectorAll("#density-legend .d-dot-item").forEach((btn) => {
+        btn.addEventListener("click", () => setDensityLayerFilter(btn.dataset.layer || "all"));
+    });
+    const segMap = [
+        ["density-seg-core", "core"],
+        ["density-seg-pending", "pending"],
+        ["density-seg-noise", "noise"],
+    ];
+    segMap.forEach(([id, layer]) => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener("click", () => setDensityLayerFilter(layer));
+    });
 }
 
 function hashStringUnit(str, seed) {
@@ -330,6 +512,22 @@ function hashStringUnit(str, seed) {
         h = Math.imul(h, 16777619);
     }
     return ((h >>> 0) % 1000) / 1000;
+}
+
+function showDotTooltip(e, v, rmName) {
+    const tooltip = document.getElementById("room-tooltip");
+    const bucket = v.present ? "Core Present" : v.active ? "Active Pending" : "DBSCAN Noise";
+    const durMin = Math.max(1, Math.round((v.duration_sec || 0) / 60));
+    tooltip.innerHTML = `
+        <strong>${(v.device_id || "").slice(0, 10)}… (${rmName})</strong>
+        State: <span class="font-mono">${bucket}</span><br>
+        Duration: <span class="font-mono">${durMin}m</span> · Conf: <span class="font-mono">${(v.confidence || 0).toFixed(2)}</span><br>
+        RSSI: <span class="font-mono">${(v.rssi_mean || 0).toFixed(0)} dB</span> <em>(click to inspect)</em>
+    `;
+    const svgBox = document.getElementById("floorplan-svg").getBoundingClientRect();
+    tooltip.style.display = "block";
+    tooltip.style.left = `${Math.min(svgBox.width - 190, e.clientX - svgBox.left + 16)}px`;
+    tooltip.style.top = `${Math.max(8, e.clientY - svgBox.top + 14)}px`;
 }
 
 function renderDensityOverlay(visits, rooms) {
@@ -342,20 +540,35 @@ function renderDensityOverlay(visits, rooms) {
         (visits || []).forEach((v) => {
             const rm = roomMap[v.room_id];
             if (!rm) return;
+            const kind = v.present ? "core" : v.active ? "pending" : "noise";
+            const visible = state.densityLayer === "all" || state.densityLayer === kind;
             const u1 = hashStringUnit(v.device_id || "", 17);
             const u2 = hashStringUnit(v.device_id || "", 53);
-            const padX = Math.min(2.5, rm.w * 0.12);
-            const padY = Math.min(2.5, rm.h * 0.18);
+            const padX = Math.min(2.2, rm.w * 0.1);
+            const padY = Math.min(2.0, rm.h * 0.16);
 
-            const spread = v.present ? 0.68 : 0.92;
-            const cx = rm.x + rm.w / 2 + (u1 - 0.5) * (rm.w - padX * 2) * spread;
-            const cy = rm.y + rm.h / 2 + (u2 - 0.5) * (rm.h - padY * 2) * spread;
+            let dx = (u1 - 0.5) * (rm.w - padX * 2) * (v.present ? 0.84 : 0.94);
+            let dy = (u2 - 0.5) * (rm.h - padY * 2) * (v.present ? 0.84 : 0.94);
+            // Push dots gently outside the central count label box so numbers stay readable
+            if (Math.abs(dx) < rm.w * 0.16 && Math.abs(dy) < rm.h * 0.24) {
+                dx += (dx >= 0 ? 1 : -1) * rm.w * 0.2;
+            }
+            const cx = Math.max(rm.x + 1.2, Math.min(rm.x + rm.w - 1.2, rm.x + rm.w / 2 + dx));
+            const cy = Math.max(rm.y + 1.4, Math.min(rm.y + rm.h - 1.4, rm.y + rm.h / 2 + dy));
 
             const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
             dot.setAttribute("cx", cx.toFixed(2));
             dot.setAttribute("cy", cy.toFixed(2));
-            dot.setAttribute("r", v.present ? "0.62" : v.active ? "0.52" : "0.45");
-            dot.setAttribute("class", v.present ? "density-dot-core" : v.active ? "density-dot-pending" : "density-dot-noise");
+            dot.setAttribute("r", v.present ? "0.68" : v.active ? "0.58" : "0.5");
+            dot.setAttribute("fill", v.present ? "#10b981" : v.active ? "#f59e0b" : "#ef4444");
+            dot.setAttribute("opacity", visible ? "0.92" : "0.14");
+            dot.setAttribute("class", `density-dot density-dot-${kind}`);
+            dot.addEventListener("mousemove", (e) => showDotTooltip(e, v, rm.name || rm.room_id));
+            dot.addEventListener("mouseleave", hideTooltip);
+            dot.addEventListener("click", (e) => {
+                e.stopPropagation();
+                openDeviceModal(v);
+            });
             layer.appendChild(dot);
         });
     }
@@ -400,15 +613,21 @@ function updateFloorPlanOccupancy(rooms) {
         const rect = document.getElementById(`room-rect-${r.room_id}`);
         const countText = document.getElementById(`room-count-${r.room_id}`);
         const subText = document.getElementById(`room-sub-${r.room_id}`);
+        const pctText = document.getElementById(`room-pct-${r.room_id}`);
         if (!rect || !countText) return;
 
         countText.textContent = r.present;
-        if (subText && r.capacity > 0) {
-            subText.textContent = `${r.seen} seen / ${r.capacity} cap`;
+        if (subText) {
+            subText.textContent = r.capacity > 0
+                ? `${r.seen} seen / ${r.capacity} cap`
+                : `${r.seen} transient`;
         }
 
-        const ratio = r.capacity > 0 ? r.present / r.capacity : (r.seen > 0 ? 0.25 : 0);
-        rect.setAttribute("fill", getOccupancyColor(ratio));
+        const ratio = r.capacity > 0 ? r.present / r.capacity : 0;
+        if (pctText) {
+            pctText.textContent = r.capacity > 0 ? `${Math.round(ratio * 100)}%` : "";
+        }
+        rect.setAttribute("fill", r.capacity > 0 ? getOccupancyColor(ratio) : "#f1f5f9");
 
         if (state.selectedRoomId === r.room_id) {
             rect.classList.add("selected");
@@ -419,19 +638,20 @@ function updateFloorPlanOccupancy(rooms) {
 }
 
 function getOccupancyColor(ratio) {
-    if (ratio <= 0.0) return "#dbeafe";
-    if (ratio < 0.4) return "#bfdbfe";
+    if (ratio <= 0.0) return "#eff6ff";
+    if (ratio < 0.5) return "#bfdbfe";
     if (ratio < 0.75) return "#93c5fd";
-    if (ratio < 1.0) return "#fde68a";
+    if (ratio < 0.9) return "#fde68a";
     return "#fca5a5";
 }
 
 function showTooltip(e, room) {
     const tooltip = document.getElementById("room-tooltip");
     const rData = state.snapshotData?.rooms?.find((r) => r.room_id === room.room_id) || { seen: 0, present: 0 };
+    const pctStr = room.capacity > 0 ? ` (${Math.round((rData.present / room.capacity) * 100)}%)` : "";
     tooltip.innerHTML = `
         <strong>${room.name} (${room.room_id})</strong>
-        Present: <span class="font-mono">${rData.present}</span> / ${room.capacity || "N/A"}<br>
+        Present: <span class="font-mono">${rData.present}</span> / ${room.capacity || "Transit"}${pctStr}<br>
         Active Seen: <span class="font-mono">${rData.seen}</span>
     `;
     tooltip.style.display = "block";
@@ -446,7 +666,10 @@ function hideTooltip() {
 function selectRoom(roomId) {
     state.selectedRoomId = state.selectedRoomId === roomId ? null : roomId;
     renderFloorPlan();
-    if (state.snapshotData) updateFloorPlanOccupancy(state.snapshotData.rooms);
+    if (state.snapshotData) {
+        updateFloorPlanOccupancy(state.snapshotData.rooms);
+        renderDensityOverlay(state.currentVisits, state.snapshotData.rooms);
+    }
     updateDetailPanel();
 
     // Immediately populate from live roomHistory if streaming, or fetch cached timeseries
@@ -512,7 +735,7 @@ function updateDetailPanel() {
         const pct = capacity > 0 ? Math.round((present / capacity) * 100) : 0;
         capText.textContent = capacity > 0 ? `${pct}% (${present}/${capacity})` : "Transit Space";
         capFill.style.width = `${Math.min(100, pct)}%`;
-        capFill.style.backgroundColor = pct >= 100 ? "var(--color-danger)" : pct >= 75 ? "var(--color-accent)" : "var(--color-primary)";
+        capFill.style.backgroundColor = pct >= 90 ? "var(--color-danger)" : pct >= 75 ? "var(--color-accent)" : "var(--color-primary)";
     } else {
         titleEl.textContent = "Floor Overview (All Rooms)";
         subEl.textContent = "Click a room on the floor plan to inspect telemetry";
@@ -530,7 +753,7 @@ function updateDetailPanel() {
         const pct = totalCap > 0 ? Math.round((totalPres / totalCap) * 100) : 0;
         capText.textContent = `${pct}% (${totalPres}/${totalCap})`;
         capFill.style.width = `${Math.min(100, pct)}%`;
-        capFill.style.backgroundColor = pct >= 100 ? "var(--color-danger)" : pct >= 75 ? "var(--color-accent)" : "var(--color-primary)";
+        capFill.style.backgroundColor = pct >= 90 ? "var(--color-danger)" : pct >= 75 ? "var(--color-accent)" : "var(--color-primary)";
     }
 
     renderVisitsTable();
@@ -613,7 +836,7 @@ function renderVisitsTable() {
                     </div>
                 </div>
             </td>
-            <td><span class="${v.present ? "tag-present" : "tag-filtered"}">${v.present ? "CONFIRMED PRESENT" : "FILTERED NOISE"}</span></td>
+            <td><span class="${v.present ? "tag-present" : "tag-filtered"}">${v.present ? "EST. OCCUPIED (DEVICE)" : "FILTERED NOISE"}</span></td>
         `;
 
         tr.addEventListener("click", () => openDeviceModal(v));
@@ -628,7 +851,7 @@ function openDeviceModal(v) {
 
     const statusEl = document.getElementById("modal-stat-status");
     statusEl.className = v.present ? "tag-present font-mono" : "tag-filtered font-mono";
-    statusEl.textContent = v.present ? "CONFIRMED PRESENT" : "FILTERED (NOISE/WALK-BY)";
+    statusEl.textContent = v.present ? "EST. OCCUPIED (DEVICE)" : "FILTERED (NOISE/WALK-BY)";
 
     document.getElementById("modal-stat-conf").textContent = `${v.confidence.toFixed(2)} / 1.00`;
     document.getElementById("modal-stat-duration").textContent = `${Math.round(v.duration_sec / 60)} min (${v.duration_sec}s)`;
@@ -897,16 +1120,23 @@ function renderTimeseriesChart(series) {
         return;
     }
 
-    if (state.minTime === null && series.length > 0) {
+    const fullSeries = state.minTime === null && series.length > 0;
+    if (fullSeries) {
         state.minTime = series[0].ts;
         state.maxTime = series[series.length - 1].ts;
         setupScrubber(state.minTime, state.maxTime);
     }
 
-    const spanSec = series.length > 1 ? (series[series.length - 1].ts - series[0].ts) : 0;
-    const labels = series.map((s) => formatChartTime(s.ts, spanSec));
-    const presentData = series.map((s) => s.present);
-    const seenData = series.map((s) => s.seen);
+    const visibleSeries =
+        state.mode === "replay" && state.currentTime !== null
+            ? series.filter((pt) => pt.ts <= state.currentTime)
+            : series;
+    const renderList = visibleSeries.length > 0 ? visibleSeries : [series[0]];
+
+    const spanSec = renderList.length > 1 ? (renderList[renderList.length - 1].ts - renderList[0].ts) : 0;
+    const labels = renderList.map((s) => formatChartTime(s.ts, spanSec));
+    const presentData = renderList.map((s) => s.present);
+    const seenData = renderList.map((s) => s.seen);
 
     state.chart.data.labels = labels;
     state.chart.data.datasets[0].data = presentData;
@@ -958,6 +1188,7 @@ function initControls() {
     document.getElementById("btn-play-pause").addEventListener("click", togglePlayPause);
     document.getElementById("select-speed").addEventListener("change", (e) => {
         state.speed = parseFloat(e.target.value);
+        if (state.mode === "replay") saveReplayState(true);
         if (state.isPlaying) restartPlayLoop();
     });
 
@@ -990,6 +1221,7 @@ function initControls() {
                     document.getElementById("chart-stat-live").textContent = "0";
                     const res = await fetch("/simulate/live?realtime=true", { method: "POST" });
                     if (!res.ok) throw new Error("Live simulation failed to start");
+                    saveReplayState(false);
                     syncLiveSimButton(true);
                     initWebSocket();
                     setTimeout(() => {
@@ -1021,12 +1253,19 @@ function initControls() {
                 state.lastLiveTs = null;
                 state.roomHistory = {};
                 setMode("replay");
+                emitDbSync("simulate");
                 await fetchTimeseries();
                 if (state.minTime !== null) {
-                    const startReplayTs = Math.min(state.maxTime || state.minTime, state.minTime + 3600);
-                    state.currentTime = startReplayTs;
+                    state.currentTime = state.minTime;
                     setupScrubber(state.minTime, state.maxTime);
-                    await fetchSnapshot(startReplayTs);
+                    updateTimeDisplays(state.currentTime);
+                    renderTimeseriesChart(state.timeseriesData);
+                    await fetchSnapshot(state.currentTime);
+                    state.isPlaying = true;
+                    const playBtn = document.getElementById("btn-play-pause");
+                    if (playBtn) playBtn.textContent = "⏸";
+                    saveReplayState(true);
+                    startPlayLoop();
                 }
             } catch (e) {
                 console.error("Simulation error:", e);
@@ -1038,15 +1277,53 @@ function initControls() {
         });
     }
 
-    // Reset Database & Auto-Refresh Page
+    // Reset Database & Broadcast to 2D + 3D tabs
     document.getElementById("btn-reset").addEventListener("click", async () => {
-        if (confirm("Reset simulated database events and ground truth?")) {
+        if (confirm("Reset simulated database events and ground truth for both 2D & 3D views?")) {
             try {
-                await fetch("/reset", { method: "POST" });
+                const resp = await fetch("/reset", { method: "POST" });
+                if (resp.ok) {
+                    applyReset2d();
+                    emitDbSync("reset");
+                }
             } catch (e) {
                 console.error("Reset request error:", e);
             }
-            window.location.reload();
+        }
+    });
+
+    function handleCrossTabSync(msg) {
+        if (!msg || msg.source === "2d") return;
+        if (msg.type === "reset") {
+            applyReset2d();
+        } else if (msg.type === "simulate") {
+            state.minTime = null;
+            state.maxTime = null;
+            setMode("replay");
+            fetchTimeseries().then(() => {
+                if (state.minTime !== null) {
+                    state.currentTime = state.minTime;
+                    setupScrubber(state.minTime, state.maxTime);
+                    updateTimeDisplays(state.currentTime);
+                    renderTimeseriesChart(state.timeseriesData);
+                    fetchSnapshot(state.currentTime);
+                    state.isPlaying = true;
+                    const playBtn = document.getElementById("btn-play-pause");
+                    if (playBtn) playBtn.textContent = "⏸";
+                    saveReplayState(true);
+                    startPlayLoop();
+                }
+            });
+        }
+    }
+    if (dbSyncChannel) {
+        dbSyncChannel.onmessage = (e) => handleCrossTabSync(e.data);
+    }
+    window.addEventListener("storage", (e) => {
+        if (e.key === "synopsis_db_sync" && e.newValue) {
+            try {
+                handleCrossTabSync(JSON.parse(e.newValue));
+            } catch (_) { }
         }
     });
 
@@ -1099,6 +1376,9 @@ function initControls() {
         const ts = parseInt(e.target.value);
         state.currentTime = ts;
         updateTimeDisplays(ts);
+        if (state.timeseriesData.length > 0) {
+            renderTimeseriesChart(state.timeseriesData);
+        }
         debounceUpdate();
     });
 }
@@ -1117,6 +1397,8 @@ function setMode(newMode) {
 
     if (newMode === "live") {
         stopPlayLoop();
+        state.isPlaying = false;
+        saveReplayState(false);
         updateStatusBadge("live", "LIVE");
         initWebSocket();
         fetchTimeseries();
@@ -1135,25 +1417,32 @@ function togglePlayPause() {
     btn.textContent = state.isPlaying ? "⏸" : "▶";
     if (state.isPlaying) {
         if (state.mode === "live") setMode("replay");
+        saveReplayState(true);
         startPlayLoop();
     } else {
         stopPlayLoop();
+        saveReplayState(state.mode === "replay");
     }
 }
 
 function startPlayLoop() {
     stopPlayLoop();
-    const intervalMs = Math.max(100, Math.round(60000 / state.speed));
+    const tickMs = state.speed >= 120 ? 500 : 1000;
+    const stepSec = Math.max(1, Math.round(state.speed * (tickMs / 1000)));
     state.playInterval = setInterval(() => {
-        if (!state.maxTime || !state.currentTime) return;
-        state.currentTime += 60;
+        if (!state.maxTime || state.currentTime === null) return;
+        state.currentTime += stepSec;
         if (state.currentTime > state.maxTime) {
             state.currentTime = state.minTime;
         }
         document.getElementById("scrubber-slider").value = state.currentTime;
         updateTimeDisplays(state.currentTime);
+        if (state.timeseriesData.length > 0) {
+            renderTimeseriesChart(state.timeseriesData);
+        }
+        saveReplayState(true);
         fetchSnapshot(state.currentTime);
-    }, intervalMs);
+    }, tickMs);
 }
 
 function stopPlayLoop() {

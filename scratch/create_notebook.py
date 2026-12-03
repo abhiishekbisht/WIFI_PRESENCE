@@ -11,24 +11,20 @@ nb = nbf.v4.new_notebook()
 
 # Notebook metadata
 nb.metadata = {
-    "language_info": {
-        "name": "python",
-        "version": "3.13"
-    },
-    "kernelspec": {
-        "name": "python3",
-        "display_name": "Python 3"
-    }
+    "language_info": {"name": "python", "version": "3.13"},
+    "kernelspec": {"name": "python3", "display_name": "Python 3"},
 }
 
 cells = []
 
 # Title
-cells.append(nbf.v4.new_markdown_cell(
-    "# Exploratory Data Analysis: Wi-Fi Presence Events\n\n"
-    "This notebook analyzes simulated campus Wi-Fi telemetry events loaded from the database via `presence.db.load_events`.\n"
-    "It inspects event types, temporal arrival patterns, RSSI distributions, device mobility across APs, and validates the configuration constants."
-))
+cells.append(
+    nbf.v4.new_markdown_cell(
+        "# Exploratory Data Analysis: Wi-Fi Presence Events\n\n"
+        "This notebook analyzes simulated campus Wi-Fi telemetry events loaded from the database via `presence.db.load_events`.\n"
+        "It inspects event types, temporal arrival patterns, RSSI distributions, device mobility across APs, and validates the configuration constants."
+    )
+)
 
 # -----------------------------------------------------------------------------
 # Section 1
@@ -77,7 +73,11 @@ cells.append(nbf.v4.new_markdown_cell("Conclusion:"))
 # -----------------------------------------------------------------------------
 # Section 2
 # -----------------------------------------------------------------------------
-cells.append(nbf.v4.new_markdown_cell("# 2. Distribution of the Gap Between Consecutive Events of the Same Device"))
+cells.append(
+    nbf.v4.new_markdown_cell(
+        "# 2. Distribution of the Gap Between Consecutive Events of the Same Device"
+    )
+)
 
 sec2_code = """import matplotlib.pyplot as plt
 import numpy as np
@@ -161,7 +161,9 @@ cells.append(nbf.v4.new_markdown_cell("Conclusion:"))
 # -----------------------------------------------------------------------------
 # Section 4
 # -----------------------------------------------------------------------------
-cells.append(nbf.v4.new_markdown_cell("# 4. Distinct Devices per AP per 10-Minute Bucket"))
+cells.append(
+    nbf.v4.new_markdown_cell("# 4. Distinct Devices per AP per 10-Minute Bucket")
+)
 
 sec4_code = """import matplotlib.pyplot as plt
 import pandas as pd
@@ -247,7 +249,9 @@ cells.append(nbf.v4.new_markdown_cell("Conclusion:"))
 # -----------------------------------------------------------------------------
 # Section 6
 # -----------------------------------------------------------------------------
-cells.append(nbf.v4.new_markdown_cell("# 6. Devices Seen on More Than One AP within 5 Minutes"))
+cells.append(
+    nbf.v4.new_markdown_cell("# 6. Devices Seen on More Than One AP within 5 Minutes")
+)
 
 sec6_code = """import matplotlib.pyplot as plt
 import pandas as pd
@@ -300,7 +304,9 @@ cells.append(nbf.v4.new_markdown_cell("Conclusion:"))
 # -----------------------------------------------------------------------------
 # Section 7
 # -----------------------------------------------------------------------------
-cells.append(nbf.v4.new_markdown_cell("# 7. Summary of Findings and Config Recommendations"))
+cells.append(
+    nbf.v4.new_markdown_cell("# 7. Summary of Findings and Config Recommendations")
+)
 
 sec7_code = """import matplotlib.pyplot as plt
 import pandas as pd

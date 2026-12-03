@@ -390,6 +390,13 @@ export function createCampusScene(canvas, container) {
         });
     }
 
+    function getRenderStats() {
+        return {
+            calls: renderer.info.render.calls,
+            triangles: renderer.info.render.triangles,
+        };
+    }
+
     return {
         scene,
         renderer,
@@ -400,5 +407,6 @@ export function createCampusScene(canvas, container) {
         updateZoneLabel,
         updateHover,
         updateCameraAndPulse,
+        getRenderStats,
     };
 }

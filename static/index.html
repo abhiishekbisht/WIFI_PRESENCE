@@ -11,7 +11,7 @@
     <link
         href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&display=swap"
         rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=3">
+    <link rel="stylesheet" href="style.css?v=4">
     <script src="chart.umd.js"></script>
 </head>
 
@@ -31,6 +31,8 @@
             <div id="time-display" class="time-display font-mono">--:--:-- UTC</div>
         </div>
         <div class="topbar-actions">
+            <button id="btn-ap-clustering" class="btn btn-secondary"
+                title="Mohottige et al. (2022) AP-to-Room Clustering (Synthetic)">AP Clustering</button>
             <a href="/movement" class="btn btn-secondary" style="text-decoration:none;"
                 title="Open 3D Isometric Campus Flow">3D Flow</a>
             <button id="btn-simulate-live" class="btn btn-primary"
@@ -55,18 +57,19 @@
             <div class="panel-header">
                 <div class="panel-title-wrap">
                     <h2>Campus Floor Plan</h2>
-                    <span class="panel-subtitle">100 &times; 60 Coordinate Grid • Real-Time Occupancy</span>
+                    <span class="panel-subtitle">100 &times; 60 Coordinate Grid • Estimated Device Occupancy (Synthetic Prototype — No Institutional Wi-Fi Logs)</span>
                 </div>
-                <div class="legend">
+                <div class="legend" title="Room fill shows Confirmed Present / Capacity percentage">
                     <span class="legend-label">Occupancy:</span>
-                    <span class="legend-chip low">0% Empty</span>
+                    <span class="legend-chip low">0%</span>
                     <div class="legend-bar">
-                        <span class="legend-seg seg-0"></span>
-                        <span class="legend-seg seg-1"></span>
-                        <span class="legend-seg seg-2"></span>
-                        <span class="legend-seg seg-3"></span>
+                        <span class="legend-seg seg-0" title="0% Empty"></span>
+                        <span class="legend-seg seg-1" title="1–49% Low"></span>
+                        <span class="legend-seg seg-2" title="50–74% Moderate"></span>
+                        <span class="legend-seg seg-3" title="75–89% High"></span>
+                        <span class="legend-seg seg-4" title="90%+ Full"></span>
                     </div>
-                    <span class="legend-chip high">100%+ Capacity</span>
+                    <span class="legend-chip high">90%+ Full</span>
                 </div>
             </div>
             <div class="svg-container">
@@ -77,22 +80,23 @@
             </div>
             <div class="density-strip" id="density-strip">
                 <div class="density-strip-head">
-                    <span class="density-title">DBSCAN Spatial Density &amp; Cluster Breakdown</span>
-                    <div class="density-legend">
-                        <span class="d-dot-item"><i class="d-dot core"></i>Core Present</span>
-                        <span class="d-dot-item"><i class="d-dot pending"></i>Active Pending</span>
-                        <span class="d-dot-item"><i class="d-dot noise"></i>DBSCAN Noise</span>
+                    <span class="density-title">DBSCAN Spatial Density &amp; Cluster Breakdown <small class="density-hint">(click dot or pill to inspect)</small></span>
+                    <div class="density-legend" id="density-legend">
+                        <button type="button" class="d-dot-item active" data-layer="all" title="Show all devices">All</button>
+                        <button type="button" class="d-dot-item" data-layer="core" title="Confirmed Present: >= Min Duration &amp; Confidence >= threshold"><i class="d-dot core"></i>Core Present</button>
+                        <button type="button" class="d-dot-item" data-layer="pending" title="Active Pending: connected &lt; Min Duration"><i class="d-dot pending"></i>Active Pending</button>
+                        <button type="button" class="d-dot-item" data-layer="noise" title="DBSCAN Noise (-1): brief walk-bys / unstable RSSI"><i class="d-dot noise"></i>DBSCAN Noise</button>
                     </div>
                 </div>
                 <div class="density-bar-track">
-                    <div id="density-seg-core" class="density-seg core" style="width: 0%;"></div>
-                    <div id="density-seg-pending" class="density-seg pending" style="width: 0%;"></div>
-                    <div id="density-seg-noise" class="density-seg noise" style="width: 0%;"></div>
+                    <div id="density-seg-core" class="density-seg core" style="width: 0%;" title="Core Present"></div>
+                    <div id="density-seg-pending" class="density-seg pending" style="width: 0%;" title="Active Pending"></div>
+                    <div id="density-seg-noise" class="density-seg noise" style="width: 0%;" title="DBSCAN Noise"></div>
                 </div>
                 <div class="density-metrics font-mono">
-                    <span>Core: <strong id="density-core-count">0</strong></span>
-                    <span>Pending: <strong id="density-pending-count">0</strong></span>
-                    <span>Noise: <strong id="density-noise-count">0</strong></span>
+                    <span>Core: <strong id="density-core-count" class="val-core">0</strong></span>
+                    <span>Pending: <strong id="density-pending-count" class="val-pending">0</strong></span>
+                    <span>Noise: <strong id="density-noise-count" class="val-noise">0</strong></span>
                     <span>Density: <strong id="density-rate">0.00 / 100u²</strong></span>
                 </div>
             </div>
@@ -113,7 +117,7 @@
             <!-- Metric Cards (Flat Responsive Grid) -->
             <div class="metrics-row">
                 <div class="metric-card card-primary">
-                    <span class="metric-label">Confirmed Present</span>
+                    <span class="metric-label">Est. Occupied (Device)</span>
                     <span id="metric-present" class="metric-value font-mono">0</span>
                 </div>
                 <div class="metric-card card-secondary">
@@ -216,10 +220,10 @@
                 <button id="btn-play-pause" class="btn btn-icon" title="Play / Pause Replay">▶</button>
                 <select id="select-speed" class="select-control font-mono" title="Replay Speed">
                     <option value="1">1x</option>
-                    <option value="5">5x</option>
                     <option value="10">10x</option>
-                    <option value="30">30x</option>
-                    <option value="60" selected>60x</option>
+                    <option value="60">60x</option>
+                    <option value="180">180x</option>
+                    <option value="360" selected>360x (~70s Day)</option>
                 </select>
             </div>
         </div>
@@ -328,7 +332,8 @@
     </div>
 
     <!-- App Logic -->
-    <script src="app.js?v=6"></script>
+    <script src="ap_mapping_ui.js?v=1"></script>
+    <script src="app.js?v=11"></script>
 </body>
 
 </html>

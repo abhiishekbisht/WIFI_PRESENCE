@@ -1,0 +1,7 @@
+room_id,name,room_type,capacity
+R101,Room 101,classroom,60
+R102,Room 102,classroom,60
+L1,Lab 1,lab,40
+L2,Lab 2,lab,40
+H1,Seminar Hall H1,hall,100
+C1,Corridor C1,corridor,0

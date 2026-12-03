@@ -10,29 +10,27 @@ notebook_path = notebook_dir / "02_visits_and_dbscan.ipynb"
 nb = nbf.v4.new_notebook()
 
 nb.metadata = {
-    "language_info": {
-        "name": "python",
-        "version": "3.13"
-    },
-    "kernelspec": {
-        "name": "python3",
-        "display_name": "Python 3"
-    }
+    "language_info": {"name": "python", "version": "3.13"},
+    "kernelspec": {"name": "python3", "display_name": "Python 3"},
 }
 
 cells = []
 
 # Title
-cells.append(nbf.v4.new_markdown_cell(
-    "# Visit Feature Analysis & DBSCAN Spatial Clustering\n\n"
-    "This notebook analyzes device visits constructed using `presence.sessions.build_visits` at multiple observation timestamps during class hours.\n"
-    "We evaluate visit feature distributions, calibrate DBSCAN density clustering hyperparameters (`eps` and `min_samples`), and demonstrate why density-based outlier detection is superior to K-Means."
-))
+cells.append(
+    nbf.v4.new_markdown_cell(
+        "# Visit Feature Analysis & DBSCAN Spatial Clustering\n\n"
+        "This notebook analyzes device visits constructed using `presence.sessions.build_visits` at multiple observation timestamps during class hours.\n"
+        "We evaluate visit feature distributions, calibrate DBSCAN density clustering hyperparameters (`eps` and `min_samples`), and demonstrate why density-based outlier detection is superior to K-Means."
+    )
+)
 
 # -----------------------------------------------------------------------------
 # Section 1
 # -----------------------------------------------------------------------------
-cells.append(nbf.v4.new_markdown_cell("# 1. Visit Features and Ground Truth Distribution"))
+cells.append(
+    nbf.v4.new_markdown_cell("# 1. Visit Features and Ground Truth Distribution")
+)
 
 sec1_code = """import matplotlib.pyplot as plt
 import numpy as np
@@ -113,17 +111,23 @@ print("Visit counts by ground truth kind:")
 print(df_visits['kind'].value_counts().to_string())
 """
 cells.append(nbf.v4.new_code_cell(sec1_code))
-cells.append(nbf.v4.new_markdown_cell(
-    "> **Methodology Note:** Ground truth labels from the `truth` table are used here exclusively for exploratory analysis, "
-    "visualizing cluster separations, and tuning hyperparameters. Ground truth is strictly forbidden from being accessed or used "
-    "inside the runtime presence classification pipeline.\n\n"
-    "Conclusion:"
-))
+cells.append(
+    nbf.v4.new_markdown_cell(
+        "> **Methodology Note:** Ground truth labels from the `truth` table are used here exclusively for exploratory analysis, "
+        "visualizing cluster separations, and tuning hyperparameters. Ground truth is strictly forbidden from being accessed or used "
+        "inside the runtime presence classification pipeline.\n\n"
+        "Conclusion:"
+    )
+)
 
 # -----------------------------------------------------------------------------
 # Section 2
 # -----------------------------------------------------------------------------
-cells.append(nbf.v4.new_markdown_cell("# 2. Feature Standardization and k-Distance Plot for Epsilon (eps) Selection"))
+cells.append(
+    nbf.v4.new_markdown_cell(
+        "# 2. Feature Standardization and k-Distance Plot for Epsilon (eps) Selection"
+    )
+)
 
 sec2_code = """import matplotlib.pyplot as plt
 import numpy as np
@@ -167,7 +171,9 @@ cells.append(nbf.v4.new_markdown_cell("Conclusion:"))
 # -----------------------------------------------------------------------------
 # Section 3
 # -----------------------------------------------------------------------------
-cells.append(nbf.v4.new_markdown_cell("# 3. Grid Search of (eps, min_samples) Parameters"))
+cells.append(
+    nbf.v4.new_markdown_cell("# 3. Grid Search of (eps, min_samples) Parameters")
+)
 
 sec3_code = """import matplotlib.pyplot as plt
 import numpy as np
@@ -257,7 +263,11 @@ cells.append(nbf.v4.new_markdown_cell("Conclusion:"))
 # -----------------------------------------------------------------------------
 # Section 4
 # -----------------------------------------------------------------------------
-cells.append(nbf.v4.new_markdown_cell("# 4. Selected Parameter Setting: Cluster Result and Noise Isolation"))
+cells.append(
+    nbf.v4.new_markdown_cell(
+        "# 4. Selected Parameter Setting: Cluster Result and Noise Isolation"
+    )
+)
 
 sec4_code = """import matplotlib.pyplot as plt
 import numpy as np
@@ -320,7 +330,11 @@ cells.append(nbf.v4.new_markdown_cell("Conclusion:"))
 # -----------------------------------------------------------------------------
 # Section 5
 # -----------------------------------------------------------------------------
-cells.append(nbf.v4.new_markdown_cell("# 5. Comparison: K-Means Forces Every Walk-By into a Cluster"))
+cells.append(
+    nbf.v4.new_markdown_cell(
+        "# 5. Comparison: K-Means Forces Every Walk-By into a Cluster"
+    )
+)
 
 sec5_code = """import matplotlib.pyplot as plt
 import numpy as np
@@ -450,15 +464,17 @@ plt.tight_layout()
 plt.show()
 """
 cells.append(nbf.v4.new_code_cell(sec6_code))
-cells.append(nbf.v4.new_markdown_cell(
-    "| Parameter | Chosen Value | Reason |\n"
-    "| :--- | :--- | :--- |\n"
-    "| `DBSCAN_EPS` | `0.55` | Positioned at the k-distance knee; captures dense classroom presence clusters while rejecting low-density walk-by visits. |\n"
-    "| `DBSCAN_MIN_SAMPLES` | `5` | Follows standard $2 \\times \\text{dim} - 1$ guideline for 3D feature space; prevents small spurious groups of roamers from forming clusters. |\n"
-    "| `Features` | `[log1p(duration), rssi_mean, rssi_std]` | Orthogonal representation of time, signal strength, and movement stability. |\n"
-    "| `Algorithm` | `DBSCAN` | Enables robust noise rejection (-1) whereas K-Means arbitrarily partitions walk-bys into attendee clusters. |\n\n"
-    "Conclusion:"
-))
+cells.append(
+    nbf.v4.new_markdown_cell(
+        "| Parameter | Chosen Value | Reason |\n"
+        "| :--- | :--- | :--- |\n"
+        "| `DBSCAN_EPS` | `0.55` | Positioned at the k-distance knee; captures dense classroom presence clusters while rejecting low-density walk-by visits. |\n"
+        "| `DBSCAN_MIN_SAMPLES` | `5` | Follows standard $2 \\times \\text{dim} - 1$ guideline for 3D feature space; prevents small spurious groups of roamers from forming clusters. |\n"
+        "| `Features` | `[log1p(duration), rssi_mean, rssi_std]` | Orthogonal representation of time, signal strength, and movement stability. |\n"
+        "| `Algorithm` | `DBSCAN` | Enables robust noise rejection (-1) whereas K-Means arbitrarily partitions walk-bys into attendee clusters. |\n\n"
+        "Conclusion:"
+    )
+)
 
 nb.cells = cells
 

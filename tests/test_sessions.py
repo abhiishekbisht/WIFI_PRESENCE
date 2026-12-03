@@ -21,13 +21,45 @@ def mock_ap_to_room():
 
 def test_normal_device_lifecycle(mock_ap_to_room):
     """Test standard attendee device with connect, periodic heartbeats, and disconnect."""
-    events = pd.DataFrame([
-        {"ts": 1000, "device_id": "dev_norm", "ap_id": "AP_R101", "event_type": "connect", "rssi": -50},
-        {"ts": 1060, "device_id": "dev_norm", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -52},
-        {"ts": 1120, "device_id": "dev_norm", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -48},
-        {"ts": 1180, "device_id": "dev_norm", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -50},
-        {"ts": 1240, "device_id": "dev_norm", "ap_id": "AP_R101", "event_type": "disconnect", "rssi": -50},
-    ])
+    events = pd.DataFrame(
+        [
+            {
+                "ts": 1000,
+                "device_id": "dev_norm",
+                "ap_id": "AP_R101",
+                "event_type": "connect",
+                "rssi": -50,
+            },
+            {
+                "ts": 1060,
+                "device_id": "dev_norm",
+                "ap_id": "AP_R101",
+                "event_type": "heartbeat",
+                "rssi": -52,
+            },
+            {
+                "ts": 1120,
+                "device_id": "dev_norm",
+                "ap_id": "AP_R101",
+                "event_type": "heartbeat",
+                "rssi": -48,
+            },
+            {
+                "ts": 1180,
+                "device_id": "dev_norm",
+                "ap_id": "AP_R101",
+                "event_type": "heartbeat",
+                "rssi": -50,
+            },
+            {
+                "ts": 1240,
+                "device_id": "dev_norm",
+                "ap_id": "AP_R101",
+                "event_type": "disconnect",
+                "rssi": -50,
+            },
+        ]
+    )
 
     # 1. Evaluate sessions at as_of_ts = 1300
     sessions = build_sessions(events, as_of_ts=1300, ap_to_room=mock_ap_to_room)
@@ -65,13 +97,45 @@ def test_normal_device_lifecycle(mock_ap_to_room):
 
 def test_ghost_device_no_disconnect(mock_ap_to_room):
     """Test ghost device that stops sending heartbeats without an explicit disconnect event."""
-    events = pd.DataFrame([
-        {"ts": 1000, "device_id": "dev_ghost", "ap_id": "AP_R102", "event_type": "connect", "rssi": -55},
-        {"ts": 1060, "device_id": "dev_ghost", "ap_id": "AP_R102", "event_type": "heartbeat", "rssi": -54},
-        {"ts": 1120, "device_id": "dev_ghost", "ap_id": "AP_R102", "event_type": "heartbeat", "rssi": -56},
-        {"ts": 1180, "device_id": "dev_ghost", "ap_id": "AP_R102", "event_type": "heartbeat", "rssi": -55},
-        {"ts": 1240, "device_id": "dev_ghost", "ap_id": "AP_R102", "event_type": "heartbeat", "rssi": -55},
-    ])
+    events = pd.DataFrame(
+        [
+            {
+                "ts": 1000,
+                "device_id": "dev_ghost",
+                "ap_id": "AP_R102",
+                "event_type": "connect",
+                "rssi": -55,
+            },
+            {
+                "ts": 1060,
+                "device_id": "dev_ghost",
+                "ap_id": "AP_R102",
+                "event_type": "heartbeat",
+                "rssi": -54,
+            },
+            {
+                "ts": 1120,
+                "device_id": "dev_ghost",
+                "ap_id": "AP_R102",
+                "event_type": "heartbeat",
+                "rssi": -56,
+            },
+            {
+                "ts": 1180,
+                "device_id": "dev_ghost",
+                "ap_id": "AP_R102",
+                "event_type": "heartbeat",
+                "rssi": -55,
+            },
+            {
+                "ts": 1240,
+                "device_id": "dev_ghost",
+                "ap_id": "AP_R102",
+                "event_type": "heartbeat",
+                "rssi": -55,
+            },
+        ]
+    )
 
     # Case A: as_of_ts = 1300 (1300 - 1240 = 60s <= 180s timeout -> session is still open/running)
     sessions_open = build_sessions(events, as_of_ts=1300, ap_to_room=mock_ap_to_room)
@@ -103,13 +167,45 @@ def test_ghost_device_no_disconnect(mock_ap_to_room):
 
 def test_walkby_device(mock_ap_to_room):
     """Test transient walk-by device passing briefly along the corridor AP."""
-    events = pd.DataFrame([
-        {"ts": 2000, "device_id": "dev_wb", "ap_id": "AP_CORR", "event_type": "connect", "rssi": -78},
-        {"ts": 2010, "device_id": "dev_wb", "ap_id": "AP_CORR", "event_type": "heartbeat", "rssi": -79},
-        {"ts": 2020, "device_id": "dev_wb", "ap_id": "AP_CORR", "event_type": "heartbeat", "rssi": -76},
-        {"ts": 2025, "device_id": "dev_wb", "ap_id": "AP_CORR", "event_type": "heartbeat", "rssi": -80},
-        {"ts": 2030, "device_id": "dev_wb", "ap_id": "AP_CORR", "event_type": "disconnect", "rssi": -77},
-    ])
+    events = pd.DataFrame(
+        [
+            {
+                "ts": 2000,
+                "device_id": "dev_wb",
+                "ap_id": "AP_CORR",
+                "event_type": "connect",
+                "rssi": -78,
+            },
+            {
+                "ts": 2010,
+                "device_id": "dev_wb",
+                "ap_id": "AP_CORR",
+                "event_type": "heartbeat",
+                "rssi": -79,
+            },
+            {
+                "ts": 2020,
+                "device_id": "dev_wb",
+                "ap_id": "AP_CORR",
+                "event_type": "heartbeat",
+                "rssi": -76,
+            },
+            {
+                "ts": 2025,
+                "device_id": "dev_wb",
+                "ap_id": "AP_CORR",
+                "event_type": "heartbeat",
+                "rssi": -80,
+            },
+            {
+                "ts": 2030,
+                "device_id": "dev_wb",
+                "ap_id": "AP_CORR",
+                "event_type": "disconnect",
+                "rssi": -77,
+            },
+        ]
+    )
 
     sessions = build_sessions(events, as_of_ts=2050, ap_to_room=mock_ap_to_room)
     assert len(sessions) == 1
@@ -135,14 +231,52 @@ def test_walkby_device(mock_ap_to_room):
 
 def test_roamer_between_two_aps(mock_ap_to_room):
     """Test device roaming between corridor and classroom APs."""
-    events = pd.DataFrame([
-        {"ts": 3000, "device_id": "dev_roam", "ap_id": "AP_CORR", "event_type": "connect", "rssi": -70},
-        {"ts": 3060, "device_id": "dev_roam", "ap_id": "AP_CORR", "event_type": "heartbeat", "rssi": -72},
-        {"ts": 3120, "device_id": "dev_roam", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -55},
-        {"ts": 3180, "device_id": "dev_roam", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -55},
-        {"ts": 3240, "device_id": "dev_roam", "ap_id": "AP_CORR", "event_type": "heartbeat", "rssi": -68},
-        {"ts": 3300, "device_id": "dev_roam", "ap_id": "AP_CORR", "event_type": "disconnect", "rssi": -70},
-    ])
+    events = pd.DataFrame(
+        [
+            {
+                "ts": 3000,
+                "device_id": "dev_roam",
+                "ap_id": "AP_CORR",
+                "event_type": "connect",
+                "rssi": -70,
+            },
+            {
+                "ts": 3060,
+                "device_id": "dev_roam",
+                "ap_id": "AP_CORR",
+                "event_type": "heartbeat",
+                "rssi": -72,
+            },
+            {
+                "ts": 3120,
+                "device_id": "dev_roam",
+                "ap_id": "AP_R101",
+                "event_type": "heartbeat",
+                "rssi": -55,
+            },
+            {
+                "ts": 3180,
+                "device_id": "dev_roam",
+                "ap_id": "AP_R101",
+                "event_type": "heartbeat",
+                "rssi": -55,
+            },
+            {
+                "ts": 3240,
+                "device_id": "dev_roam",
+                "ap_id": "AP_CORR",
+                "event_type": "heartbeat",
+                "rssi": -68,
+            },
+            {
+                "ts": 3300,
+                "device_id": "dev_roam",
+                "ap_id": "AP_CORR",
+                "event_type": "disconnect",
+                "rssi": -70,
+            },
+        ]
+    )
 
     # 1. Check sessions (should split into 3 distinct AP sessions)
     sessions = build_sessions(events, as_of_ts=3400, ap_to_room=mock_ap_to_room)
@@ -199,26 +333,72 @@ def test_roamer_between_two_aps(mock_ap_to_room):
 def test_as_of_ts_temporal_isolation(mock_ap_to_room):
     """Verify that adding future events (> as_of_ts) does not alter sessions or visits at as_of_ts."""
     base_events = [
-        {"ts": 1000, "device_id": "dev_iso", "ap_id": "AP_R101", "event_type": "connect", "rssi": -50},
-        {"ts": 1060, "device_id": "dev_iso", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -51},
-        {"ts": 1120, "device_id": "dev_iso", "ap_id": "AP_R101", "event_type": "heartbeat", "rssi": -49},
-        {"ts": 1180, "device_id": "dev_iso", "ap_id": "AP_R101", "event_type": "disconnect", "rssi": -50},
+        {
+            "ts": 1000,
+            "device_id": "dev_iso",
+            "ap_id": "AP_R101",
+            "event_type": "connect",
+            "rssi": -50,
+        },
+        {
+            "ts": 1060,
+            "device_id": "dev_iso",
+            "ap_id": "AP_R101",
+            "event_type": "heartbeat",
+            "rssi": -51,
+        },
+        {
+            "ts": 1120,
+            "device_id": "dev_iso",
+            "ap_id": "AP_R101",
+            "event_type": "heartbeat",
+            "rssi": -49,
+        },
+        {
+            "ts": 1180,
+            "device_id": "dev_iso",
+            "ap_id": "AP_R101",
+            "event_type": "disconnect",
+            "rssi": -50,
+        },
     ]
     df_base = pd.DataFrame(base_events)
 
     as_of = 1200
-    sessions_before = build_sessions(df_base, as_of_ts=as_of, ap_to_room=mock_ap_to_room)
+    sessions_before = build_sessions(
+        df_base, as_of_ts=as_of, ap_to_room=mock_ap_to_room
+    )
     visits_before = build_visits(sessions_before, as_of_ts=as_of, window_sec=1800)
 
     # Add future events far after as_of_ts (ts = 2000, 2060, 3000)
     future_events = base_events + [
-        {"ts": 2000, "device_id": "dev_iso", "ap_id": "AP_R102", "event_type": "connect", "rssi": -55},
-        {"ts": 2060, "device_id": "dev_iso", "ap_id": "AP_R102", "event_type": "heartbeat", "rssi": -55},
-        {"ts": 3000, "device_id": "dev_iso", "ap_id": "AP_CORR", "event_type": "connect", "rssi": -75},
+        {
+            "ts": 2000,
+            "device_id": "dev_iso",
+            "ap_id": "AP_R102",
+            "event_type": "connect",
+            "rssi": -55,
+        },
+        {
+            "ts": 2060,
+            "device_id": "dev_iso",
+            "ap_id": "AP_R102",
+            "event_type": "heartbeat",
+            "rssi": -55,
+        },
+        {
+            "ts": 3000,
+            "device_id": "dev_iso",
+            "ap_id": "AP_CORR",
+            "event_type": "connect",
+            "rssi": -75,
+        },
     ]
     df_with_future = pd.DataFrame(future_events)
 
-    sessions_after = build_sessions(df_with_future, as_of_ts=as_of, ap_to_room=mock_ap_to_room)
+    sessions_after = build_sessions(
+        df_with_future, as_of_ts=as_of, ap_to_room=mock_ap_to_room
+    )
     visits_after = build_visits(sessions_after, as_of_ts=as_of, window_sec=1800)
 
     # Ensure identical session and visit DataFrames

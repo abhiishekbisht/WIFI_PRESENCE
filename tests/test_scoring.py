@@ -34,17 +34,21 @@ def test_steady_student_scoring():
         - duration_sec: 600 >= min_seconds (300)
         -> present = True
     """
-    visits = pd.DataFrame([{
-        "device_id": "dev_student",
-        "room_id": "R101",
-        "first_seen": 1000,
-        "last_seen": 1600,
-        "duration_sec": 600,
-        "rssi_mean": -55.0,
-        "rssi_std": 2.0,
-        "room_share": 1.0,
-        "active": True,
-    }])
+    visits = pd.DataFrame(
+        [
+            {
+                "device_id": "dev_student",
+                "room_id": "R101",
+                "first_seen": 1000,
+                "last_seen": 1600,
+                "duration_sec": 600,
+                "rssi_mean": -55.0,
+                "rssi_std": 2.0,
+                "room_share": 1.0,
+                "active": True,
+            }
+        ]
+    )
     noise_flags = np.array([0])
 
     scored = score_visits(visits, noise_flags)
@@ -86,17 +90,21 @@ def test_walkby_scoring():
         - confidence: 0.332667 < threshold (0.60) -> Fails
         -> present = False
     """
-    visits = pd.DataFrame([{
-        "device_id": "dev_walkby",
-        "room_id": "CORR",
-        "first_seen": 2000,
-        "last_seen": 2008,
-        "duration_sec": 8,
-        "rssi_mean": -78.0,
-        "rssi_std": 6.0,
-        "room_share": 1.0,
-        "active": True,
-    }])
+    visits = pd.DataFrame(
+        [
+            {
+                "device_id": "dev_walkby",
+                "room_id": "CORR",
+                "first_seen": 2000,
+                "last_seen": 2008,
+                "duration_sec": 8,
+                "rssi_mean": -78.0,
+                "rssi_std": 6.0,
+                "room_share": 1.0,
+                "active": True,
+            }
+        ]
+    )
     noise_flags = np.array([1])
 
     scored = score_visits(visits, noise_flags)
@@ -108,7 +116,9 @@ def test_walkby_scoring():
     assert pytest.approx(row["ap_score"], 1e-4) == 1.00
     assert pytest.approx(row["rssi_score"], 1e-4) == 0.40
     assert pytest.approx(row["clean_score"], 1e-4) == 0.00
-    assert pytest.approx(row["confidence"], 1e-4) == (0.40 * (8 / 1200) + 0.25 * 1.0 + 0.20 * 0.40 + 0.15 * 0.0)
+    assert pytest.approx(row["confidence"], 1e-4) == (
+        0.40 * (8 / 1200) + 0.25 * 1.0 + 0.20 * 0.40 + 0.15 * 0.0
+    )
     assert bool(row["present"]) is False
 
 
@@ -120,17 +130,21 @@ def test_threshold_parameter_tuning_borderline_visit():
     # rssi_std = 3.0 (score = 1 - 0.30 = 0.70 -> weight = 0.20 * 0.70 = 0.14)
     # noise_flag = 0 (clean_score = 1.0 -> weight = 0.15 * 1.0 = 0.15)
     # Total confidence = 0.15 + 0.20 + 0.14 + 0.15 = 0.64
-    borderline_visit = pd.DataFrame([{
-        "device_id": "dev_borderline",
-        "room_id": "LAB1",
-        "first_seen": 3000,
-        "last_seen": 3450,
-        "duration_sec": 450,
-        "rssi_mean": -60.0,
-        "rssi_std": 3.0,
-        "room_share": 0.80,
-        "active": True,
-    }])
+    borderline_visit = pd.DataFrame(
+        [
+            {
+                "device_id": "dev_borderline",
+                "room_id": "LAB1",
+                "first_seen": 3000,
+                "last_seen": 3450,
+                "duration_sec": 450,
+                "rssi_mean": -60.0,
+                "rssi_std": 3.0,
+                "room_share": 0.80,
+                "active": True,
+            }
+        ]
+    )
     noise_flags = np.array([0])
 
     # Case 1: Standard threshold (0.60) -> confidence 0.64 >= 0.60 -> present = True
@@ -144,5 +158,7 @@ def test_threshold_parameter_tuning_borderline_visit():
     assert bool(scored_strict.iloc[0]["present"]) is False
 
     # Case 3: Stricter min_seconds (600s) -> duration 450 < 600 -> present = False
-    scored_longer = score_visits(borderline_visit, noise_flags, threshold=0.60, min_seconds=600)
+    scored_longer = score_visits(
+        borderline_visit, noise_flags, threshold=0.60, min_seconds=600
+    )
     assert bool(scored_longer.iloc[0]["present"]) is False

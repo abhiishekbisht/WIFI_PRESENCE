@@ -29,23 +29,57 @@ export function createMovementFeed({
 }) {
     let ws = null;
     let reconnectTimer = null;
-    let simMode = true;
+    let simMode = false;
     let manualSimOverride = false;
     let isReplaying = false;
     let prevBackendSimRunning = false;
+    let lastResetSeq = null;
     let currentOccupancy = getDefaultOccupancy();
+
+    function getEmptyOccupancy() {
+        return [
+            ...ZONES.map((z) => ({
+                zone: z.name,
+                room_id: z.id,
+                current: 0,
+                seen: 0,
+                filtered: 0,
+                capacity: z.cap,
+            })),
+            { zone: "Corridor", room_id: "CORR", current: 0, seen: 0, filtered: 0, capacity: 0 },
+        ];
+    }
+
+    function handleDbReset() {
+        manualSimOverride = false;
+        simMode = false;
+        isReplaying = false;
+        onSimModeChange(false);
+        currentOccupancy = getEmptyOccupancy();
+        if (onReset) onReset(currentOccupancy);
+    }
 
     async function fetchInitialOccupancy() {
         try {
-            const [occResp, snapResp] = await Promise.all([
+            const [occResp, snapResp, statusResp] = await Promise.all([
                 fetch("/api/occupancy"),
                 fetch("/snapshot"),
+                fetch("/simulate/status"),
             ]);
             if (!occResp.ok) throw new Error("Failed occupancy fetch");
             const data = await occResp.json();
             const snapData = snapResp.ok ? await snapResp.json() : { visits: [] };
-            const totalCurrent = data.reduce((acc, r) => acc + (r.current || 0), 0);
-            if (totalCurrent > 0) {
+            const statusData = statusResp.ok ? await statusResp.json() : {};
+            if (typeof statusData.reset_seq === "number") {
+                lastResetSeq = statusData.reset_seq;
+            }
+            if (onBackendSimState && "running" in statusData) {
+                onBackendSimState(Boolean(statusData.running));
+            }
+            const hasDbActivity =
+                Boolean(statusData.has_events) ||
+                data.some((r) => (r.current || 0) > 0 || (r.seen || 0) > 0);
+            if (hasDbActivity) {
                 currentOccupancy = data;
                 if (!manualSimOverride) {
                     simMode = false;
@@ -53,15 +87,21 @@ export function createMovementFeed({
                 }
                 onOccupancy(currentOccupancy, true, snapData.as_of_ts, snapData.visits || []);
             } else {
-                currentOccupancy = getDefaultOccupancy();
-                if (!manualSimOverride) {
-                    simMode = true;
-                    onSimModeChange(true);
+                // Backend is reachable and DB is empty/reset: stay synced at 0 unless user explicitly toggled Offline Sim.
+                currentOccupancy = getEmptyOccupancy();
+                if (!manualSimOverride || !simMode) {
+                    simMode = false;
+                    onSimModeChange(false);
+                    onOccupancy(currentOccupancy, true, null, []);
+                } else {
+                    currentOccupancy = getDefaultOccupancy();
+                    onOccupancy(currentOccupancy, true, null, []);
                 }
-                onOccupancy(currentOccupancy, true, null, []);
             }
         } catch (err) {
-            console.warn("Using default occupancy data:", err);
+            console.warn("Backend unreachable, using offline simulation:", err);
+            simMode = true;
+            onSimModeChange(true);
             currentOccupancy = getDefaultOccupancy();
             onOccupancy(currentOccupancy, true, null, []);
         }
@@ -108,13 +148,21 @@ export function createMovementFeed({
         };
 
         ws.onmessage = (msg) => {
-            if (isReplaying) return;
             try {
                 const payload = JSON.parse(msg.data);
+                if (typeof payload.reset_seq === "number") {
+                    if (lastResetSeq !== null && payload.reset_seq > lastResetSeq) {
+                        lastResetSeq = payload.reset_seq;
+                        handleDbReset();
+                        return;
+                    }
+                    lastResetSeq = payload.reset_seq;
+                }
                 if (payload.type === "reset") {
-                    if (onReset) onReset();
+                    handleDbReset();
                     return;
                 }
+                if (isReplaying) return;
                 if (payload.type === "event") {
                     if (simMode && !manualSimOverride) {
                         simMode = false;
@@ -135,12 +183,15 @@ export function createMovementFeed({
                     }
                     prevBackendSimRunning = backendRunning;
 
-                    const totalCurrent = payload.rooms.reduce((acc, r) => acc + (r.current || 0), 0);
+                    const totalActivity = payload.rooms.reduce(
+                        (acc, r) => acc + (r.current || 0) + (r.seen || 0),
+                        0
+                    );
                     if (backendRunning && !manualSimOverride) {
                         simMode = false;
                         onSimModeChange(false);
                     }
-                    if (!simMode && (totalCurrent > 0 || backendRunning)) {
+                    if (!simMode && (totalActivity > 0 || backendRunning || payload.ts === null)) {
                         currentOccupancy = payload.rooms;
                         onOccupancy(currentOccupancy, false, payload.ts, payload.visits || []);
                     }
@@ -189,6 +240,7 @@ export function createMovementFeed({
         fetchOccupancyAt,
         connectWebSocket,
         setSimMode,
+        handleDbReset,
         resumeLive,
         isSimEnabled,
         getOccupancySnapshot,

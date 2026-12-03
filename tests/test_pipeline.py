@@ -25,14 +25,16 @@ def populated_temp_db(tmp_path):
 def test_walkby_noise_correctness(populated_temp_db):
     """1. Correctness: At several as_of times during class hours, <= 5% of walk-by devices are counted present."""
     truth_df = db.load_truth(db_path=populated_temp_db)
-    walkby_device_ids = set(truth_df[truth_df["kind"] == "walkby"]["device_id"].unique())
+    walkby_device_ids = set(
+        truth_df[truth_df["kind"] == "walkby"]["device_id"].unique()
+    )
     total_walkbys = len(walkby_device_ids)
     assert total_walkbys > 0
 
     # Test times during active classroom hours: 10:00, 11:30, 14:00, 15:30 UTC
     as_of_times = [
-        SIM_DAY_START_EPOCH + 3600,   # 10:00
-        SIM_DAY_START_EPOCH + 9000,   # 11:30
+        SIM_DAY_START_EPOCH + 3600,  # 10:00
+        SIM_DAY_START_EPOCH + 9000,  # 11:30
         SIM_DAY_START_EPOCH + 18000,  # 14:00
         SIM_DAY_START_EPOCH + 23400,  # 15:30
     ]
@@ -43,20 +45,23 @@ def test_walkby_noise_correctness(populated_temp_db):
             continue
 
         present_walkbys = scored_visits[
-            (scored_visits["device_id"].isin(walkby_device_ids)) & (scored_visits["present"])
+            (scored_visits["device_id"].isin(walkby_device_ids))
+            & (scored_visits["present"])
         ]
         num_present_wb = len(present_walkbys["device_id"].unique())
         wb_present_rate = num_present_wb / total_walkbys
 
         # At most 5% of walk-by devices may be counted present
-        assert wb_present_rate <= 0.05, f"At t={t}, walk-by present rate was {wb_present_rate:.2%} (>5%)"
+        assert wb_present_rate <= 0.05, (
+            f"At t={t}, walk-by present rate was {wb_present_rate:.2%} (>5%)"
+        )
 
 
 def test_occupancy_sanity_bounds(populated_temp_db):
     """2. Sanity: present never exceeds seen, and seen never exceeds distinct active devices."""
     test_checkpoints = [
-        SIM_DAY_START_EPOCH + 1800,   # 09:30
-        SIM_DAY_START_EPOCH + 7200,   # 11:00
+        SIM_DAY_START_EPOCH + 1800,  # 09:30
+        SIM_DAY_START_EPOCH + 7200,  # 11:00
         SIM_DAY_START_EPOCH + 14400,  # 13:00
         SIM_DAY_START_EPOCH + 21600,  # 15:00
     ]
@@ -101,7 +106,9 @@ def test_as_of_temporal_purity(tmp_path):
     counts_after, scored_after, _ = snapshot(as_of_ts=cutoff_ts, db_path=temp_db_path)
 
     # 3. Assert exact equality
-    assert counts_before == counts_after, "Room counts changed after inserting future events!"
+    assert counts_before == counts_after, (
+        "Room counts changed after inserting future events!"
+    )
     pd.testing.assert_frame_equal(scored_before, scored_after, check_dtype=True)
 
 
@@ -116,20 +123,30 @@ def test_pipeline_stress_and_latency(tmp_path):
 
     n_events = 100_000
     base_ts = SIM_DAY_START_EPOCH
-    aps = ["AP_R101", "AP_R102", "AP_R103", "AP_CORR", "AP_LAB1_1", "AP_LAB1_2", "AP_HALL"]
+    aps = [
+        "AP_R101",
+        "AP_R102",
+        "AP_R103",
+        "AP_CORR",
+        "AP_LAB1_1",
+        "AP_LAB1_2",
+        "AP_HALL",
+    ]
     event_types = ["connect", "heartbeat", "disconnect"]
 
     print(f"\n[Stress Test] Generating {n_events:,} synthetic events...")
     synthetic_events = []
     for i in range(n_events):
         dev_num = (i % 1200) + 1
-        synthetic_events.append({
-            "ts": base_ts + (i % 25200),
-            "mac": f"02:00:00:00:{(dev_num >> 8) & 0xFF:02x}:{dev_num & 0xFF:02x}",
-            "ap_id": aps[i % len(aps)],
-            "event_type": event_types[i % len(event_types)],
-            "rssi": -55 - (i % 30),
-        })
+        synthetic_events.append(
+            {
+                "ts": base_ts + (i % 25200),
+                "mac": f"02:00:00:00:{(dev_num >> 8) & 0xFF:02x}:{dev_num & 0xFF:02x}",
+                "ap_id": aps[i % len(aps)],
+                "event_type": event_types[i % len(event_types)],
+                "rssi": -55 - (i % 30),
+            }
+        )
 
     # Sort events
     synthetic_events.sort(key=lambda x: x["ts"])
@@ -145,7 +162,9 @@ def test_pipeline_stress_and_latency(tmp_path):
     # Measure snapshot latency over 20 consecutive calls
     n_queries = 20
     query_latencies_ms = []
-    sample_timestamps = np.linspace(base_ts + 1800, base_ts + 24000, n_queries, dtype=int)
+    sample_timestamps = np.linspace(
+        base_ts + 1800, base_ts + 24000, n_queries, dtype=int
+    )
 
     for q_ts in sample_timestamps:
         t0 = time.perf_counter()
